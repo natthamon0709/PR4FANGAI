@@ -1,90 +1,181 @@
-# PR4Fang AI — Phase 1: Authentication & User Management
-### ระบบจัดการองค์ความรู้ วิทยาลัยการอาชีพฝาง (Fang Industrial and Community Education College)
+# PR4Fang AI — ระบบ AI Assistant คลังองค์ความรู้ดิจิทัลและหุ่นยนต์ต้อนรับอัจฉริยะ
+### วิทยาลัยการอาชีพฝาง (Fang Industrial and Community Education College)
 
-ระบบจัดการองค์ความรู้และการบริหารจัดการผู้ใช้งาน Phase 1 พัฒนาด้วย **Next.js 14, React 18, Tailwind CSS (Material Design 3), TypeScript และ SQLite (better-sqlite3)** พร้อมระบบเชื่อมต่อ **Google Sheets** และ **n8n AI Workflow** สำหรับการต่อยอดใน Phase 5-6
+ระบบ **PR4Fang AI** เป็นแพลตฟอร์มบริหารจัดการองค์ความรู้และการให้บริการสารสนเทศอัจฉริยะแบบบูรณาการ (Omnichannel AI Ecosystem) สำหรับวิทยาลัยการอาชีพฝาง ผสานการทำงานร่วมกันระหว่าง **หุ่นยนต์ต้อนรับอัจฉริยะ (Robot Reception Kiosk)**, **LINE Official Account (@fang_ai)**, **คลังองค์ความรู้ดิจิทัล (Digital Knowledge Base & AI RAG Engine)**, **เว็บพอร์ทัลจัดการข้อมูล (Web Management Portal & CMS)** และ **ระบบวิเคราะห์ข้อมูลสถิติ (Admin Dashboard & Analytics)**
 
----
-
-## 📌 คุณสมบัติเด่น (Key Features)
-
-### 1. ระบบยืนยันตัวตนและความปลอดภัย (Authentication & Security)
-- **Login / Logout**: เข้าระบบด้วยอีเมลและรหัสผ่าน พร้อมจำกัดความพยายามผิดพลาด 5 ครั้งก่อนล็อก 15 นาที
-- **Bcrypt Hash**: เข้ารหัสผ่านด้วย bcrypt ที่มี work factor cost ≥ 12
-- **Session Expiry**: Session หมดอายุอัตโนมัติเมื่อไม่มีการใช้งาน 2 ชั่วโมง
-- **Forgot & Reset Password**: ระบบส่งโทเค็นรีเซ็ตรหัสผ่านอายุ 30 นาที และข้อความกลางป้องกัน Email Enumeration Attack
-- **Audit Logs**: บันทึก Log การพยายามเข้าสู่ระบบทุกครั้ง (IP, วัน-เวลา, ผลการตรวจสอบ)
-
-### 2. ระบบจัดการผู้ใช้งาน (User Management — Admin Only)
-- **Role-based Access Control (RBAC)**: รองรับสิทธิ์ `Administrator` และ `Staff`
-- **Organizational Structure**: โครงสร้าง 4 ฝ่ายหลัก 23 งาน ของวิทยาลัยการอาชีพฝาง พร้อม Dropdown 2 ระดับแบบ Dependent
-- **User CRUD**: เพิ่ม/แก้ไข/ระงับบัญชี/ลบ/รีเซ็ตรหัสผ่าน พร้อมระบบสุ่มรหัสผ่านชั่วคราว
-- **Responsive UI**: รองรับ Desktop (260px Fixed Sidebar), Tablet (72px Icon Sidebar), Mobile (Responsive Drawer & Card List)
-
-### 3. การเชื่อมต่อ Google Sheets & n8n AI
-- **Google Sheets**: ซิงค์ข้อมูล Master Users ไปยัง Google Sheet (`1-zp32f6bkCcXpGo5O__moHCAXcm_Sjg0rTPRkTK6fYs` / GID: `547794364`)
-- **n8n AI Workflow**: รองรับ REST API สำหรับตรวจสอบสิทธิ์ผู้ใช้จาก `line_user_id` และดึงขอบเขตฝ่ายเพื่อทำ RAG Scope ใน Phase 5
-- **Template Workflow**: มีไฟล์ `n8n-workflow-pr4fang-ai.json` สำหรับ Import เข้า n8n ได้ทันที
+พัฒนาด้วยสถาปัตยกรรมระดับองค์กร: **Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS (Material Design 3 Theme), SQLite (WAL Mode via better-sqlite3) / Supabase Cloud DB, Google Gemini AI และ Microsoft Edge TTS**
 
 ---
 
-## 🚀 บัญชีผู้ใช้งานเริ่มต้น (Seed Accounts)
+## 🏛️ สถาปัตยกรรมระบบภาพรวม (Omnichannel Architecture)
 
-| ชื่อ-นามสกุล | อีเมล | รหัสผ่าน | สิทธิ์ (Role) | ฝ่าย / งาน | สถานะ |
-|---|---|---|---|---|---|
-| ผู้ดูแลระบบ ศูนย์ดิจิทัลฯ | `admin@fang.ac.th` | `Admin@12345` | **Administrator** | ฝ่ายยุทธศาสตร์และแผนงาน / ศูนย์ข้อมูลสารสนเทศและดิจิทัล | 🟢 เปิดใช้งาน |
-| อรวรรณ พงษ์สวัสดิ์ | `orawan@fang.ac.th` | `Admin@12345` | **Administrator** | ฝ่ายยุทธศาสตร์และแผนงาน / ศูนย์ข้อมูลสารสนเทศและดิจิทัล | 🟢 เปิดใช้งาน |
-| สมชาย ใจดี | `somchai@fang.ac.th` | `Fang@2026` | **Staff** | ฝ่ายบริหารทรัพยากร / บริหารและพัฒนาบุคคล | 🟢 เปิดใช้งาน |
-| วิชัย คำแสน | `wichai@fang.ac.th` | `Fang@2026` | **Staff** | ฝ่ายวิชาการ / งานทะเบียน | 🔴 **ระงับการใช้งาน** |
-| สิริพร แก้วมณี | `siriporn@fang.ac.th` | `Fang@2026` | **Staff** | ฝ่ายกิจการนักเรียนนักศึกษา / งานแนะแนว | 🟢 เปิดใช้งาน |
+```
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                        PR4FANG AI OMNICHANNEL ECOSYSTEM                         │
+└────────────────────────────────────────┬────────────────────────────────────────┘
+                                         │
+        ┌────────────────────────────────┼────────────────────────────────┐
+        ▼                                ▼                                ▼
+┌─────────────────┐            ┌───────────────────┐            ┌──────────────────┐
+│  Robot Kiosk    │            │  LINE OA Service  │            │  Web Management  │
+│  (Physical Hub) │            │  (Mobile Hub)     │            │  (Portal & CMS)  │
+└───────┬─────────┘            └─────────┬─────────┘            └────────┬─────────┘
+        │                                │                               │
+ ผู้มาติดต่อ / นักศึกษา            นักศึกษา / ผู้ปกครอง            ครู-บุคลากร / ผู้ดูแลระบบ
+        │                                │                               │
+        └────────────────────────────────┼───────────────────────────────┘
+                                         ▼
+                      ┌────────────────────────────────────┐
+                      │    Core Application & Services     │
+                      │  Next.js 14 API Gateway & Security │
+                      └──────────────────┬─────────────────┘
+                                         │
+        ┌────────────────────────────────┼────────────────────────────────┐
+        ▼                                ▼                                ▼
+┌─────────────────┐            ┌───────────────────┐            ┌──────────────────┐
+│  AI RAG Engine  │            │   Database Layer  │            │   Integrations   │
+│  Gemini 1.5 &   │            │ SQLite WAL /      │            │ Google Sheets CMS│
+│  Edge TTS Voice │            │ Supabase Cloud DB │            │ & n8n Automation │
+└─────────────────┘            └───────────────────┘            └──────────────────┘
+```
 
 ---
 
-## 🛠️ วิธีการติดตั้งและรันระบบ
+## 📌 คุณสมบัติเด่นของระบบ (Key Features)
 
-### 1. ติดตั้ง Dependencies
+### 1. ระบบหุ่นยนต์ต้อนรับอัจฉริยะ (Robot Reception Kiosk & Voice Synthesis)
+- **โหมดต้อนรับและห้องจำลองเสมือนจริง:** หน้าระบบหุ่นยนต์ต้อนรับ (`/robot`, `/robot-reception`, `/playground/robot`) รองรับการโต้ตอบด้วยเสียงและหน้าจอสัมผัสแบบ Kiosk
+- **ระบบสังเคราะห์เสียง Edge TTS สองภาษา/สำเนียง:** รองรับทั้ง **ภาษาไทยกลาง** และ **ภาษาไทยถิ่นเหนือ (คำเมือง)** พร้อมการเว้นวรรคประโยคธรรมชาติและปรับระดับความเร็วเสียง
+- **Dynamic QR Code Handover:** ส่งข้อมูลสรุปหรือลิงก์เข้าสมาร์ทโฟนของผู้รับบริการผ่าน QR Code เพื่อศึกษาข้อมูลต่อได้อย่างต่อเนื่อง
+
+### 2. คลังองค์ความรู้ดิจิทัลและ AI RAG Engine (Knowledge Base & Semantic Search)
+- **Retrieval-Augmented Generation (RAG):** ประมวลผลคำถามด้วย Google Gemini AI ควบคู่กับ Hybrid Semantic Search ค้นหาข้อมูลจากคลังความรู้ที่ตรงจุด
+- **โครงสร้างคลังความรู้ 4 ฝ่าย 23 งาน:** จัดหมวดหมู่เอกสารและระเบียบปฏิบัติอย่างเป็นระบบตามโครงสร้างของวิทยาลัยการอาชีพฝาง
+- **ระบบติดตามประวัติและเอกสารแนบ:** รองรับ Version History, การกู้คืนข้อมูล และการจัดการเอกสารอ้างอิง
+- **ระบบตรวจจับช่องว่างองค์ความรู้ (Knowledge Gap Detection):** บันทึกคำถามที่ AI ไม่มั่นใจหรือไม่พบคำตอบลง `knowledge_gap_logs` อัตโนมัติ เพื่อให้เจ้าหน้าที่นำมาปรับปรุงฐานข้อมูลอย่างต่อเนื่อง
+
+### 3. ระบบเชื่อมต่อ LINE Official Account (@fang_ai Integration)
+- **บริการสารสนเทศ 24/7:** บริการตอบคำถามอัตโนมัติผ่าน LINE Messaging API ตลอด 24 ชั่วโมง
+- **Dynamic Rich Menu & Flex Messages:** การ์ดข้อมูลและเมนูอำนวยความสะดวกสำหรับผู้ปกครอง นักเรียน และบุคลากร
+- **ระบบผูกบัญชีบุคลากร (Account Linking):** ยืนยันตัวตนเจ้าหน้าที่ผ่าน OTP 6 หลัก เพื่อเข้าถึงข้อมูลและรับการแจ้งเตือนตามสิทธิ์ฝ่ายงาน
+- **ระบบกระจายข่าวสาร (Broadcast):** ส่งข้อความประชาสัมพันธ์แบบเฉพาะกลุ่มหรือทั่วทั้งสถานศึกษา
+
+### 4. แดชบอร์ดผู้บริหารและระบบวิเคราะห์ข้อมูล (Admin Dashboard & Analytics)
+- **KPI & Performance Monitoring:** ตรวจสอบความถูกต้องและประสิทธิภาพของ AI (Target Success Rate ≥ 85%)
+- **สถิติการใช้งานระบบ (Usage Trends):** วิเคราะห์ปริมาณคำถาม ช่วงเวลาที่มีการใช้งานหนาแน่น และหมวดหมู่คำถามยอดนิยม
+- **ระบบรายงานและส่งออกข้อมูล (Export Reports):** สร้างและดาวน์โหลดรายงานสรุปทั้งในรูปแบบ PDF และ Excel
+
+### 5. ระบบบริหารจัดการผู้ใช้งานและความปลอดภัย (Authentication & RBAC)
+- **Role-based Access Control (RBAC):** กำหนดบทบาทสิทธิ์ชัดเจนระหว่าง `Administrator` และ `Staff`
+- **โครงสร้างองค์กรแบบ Dependent:** เชื่อมโยง 4 ฝ่ายหลัก 23 งาน ของวิทยาลัยการอาชีพฝาง
+- **มาตรฐานความปลอดภัยระดับสูง:** เข้ารหัสผ่านด้วย bcrypt (Cost ≥ 12), ระบบ Session หมดอายุอัตโนมัติ, ระบบป้องกัน Brute Force Lockout (5 ครั้ง ล็อก 15 นาที) และบันทึก Login Audit Logs ทุกครั้ง
+
+### 6. การเชื่อมต่อข้อมูลอัตโนมัติ (Google Sheets CMS & n8n Automation)
+- **Google Sheets CMS Integration:** ระบบซิงค์ข้อมูลแบบสองทาง (Two-way Sync) ระหว่างฐานข้อมูลระบบและสเปรดชีต พร้อมระบบตรวจสอบความขัดแย้งของข้อมูล (Conflict Resolution)
+- **n8n Automation Webhooks:** รองรับการเชื่อมต่อ REST API กับ n8n Workflow เพื่อขยายขีดความสามารถการทำงานอัตโนมัติ
+- **Template Workflow:** มีไฟล์ `n8n-workflow-pr4fang-ai.json` สำหรับนำเข้าใช้งานได้ทันที
+
+---
+
+## 👥 บัญชีผู้ใช้งานเริ่มต้นสำหรับการทดสอบ (Initial Seed Accounts)
+
+| บทบาท (Role) | บัญชีผู้ใช้งาน (Email) | ฝ่าย / งานที่สังกัด | รหัสผ่านเริ่มต้น | สถานะ |
+|---|---|---|---|---|
+| **Administrator** | `admin@fang.ac.th` | ฝ่ายยุทธศาสตร์และแผนงาน / ศูนย์ข้อมูลสารสนเทศและดิจิทัล | `[กำหนดในขั้นตอน Seed / .env]` | 🟢 เปิดใช้งาน |
+| **Administrator** | `orawan@fang.ac.th` | ฝ่ายยุทธศาสตร์และแผนงาน / ศูนย์ข้อมูลสารสนเทศและดิจิทัล | `[กำหนดในขั้นตอน Seed / .env]` | 🟢 เปิดใช้งาน |
+| **Staff** | `somchai@fang.ac.th` | ฝ่ายบริหารทรัพยากร / บริหารและพัฒนาบุคคล | `[กำหนดในขั้นตอน Seed / .env]` | 🟢 เปิดใช้งาน |
+| **Staff** | `wichai@fang.ac.th` | ฝ่ายวิชาการ / งานทะเบียน | `[กำหนดในขั้นตอน Seed / .env]` | 🔴 ระงับการใช้งานชั่วคราว |
+| **Staff** | `siriporn@fang.ac.th` | ฝ่ายกิจการนักเรียนนักศึกษา / งานแนะแนว | `[กำหนดในขั้นตอน Seed / .env]` | 🟢 เปิดใช้งาน |
+
+> ⚠️ **หมายเหตุเพื่อความปลอดภัย:** รหัสผ่านเริ่มต้นสำหรับการทดสอบจะถูกสร้างขึ้นอัตโนมัติผ่านสคริปต์ `npm run seed` โดยอ้างอิงค่าความปลอดภัยที่กำหนดไว้ กรุณาเปลี่ยนรหัสผ่านทันทีหลังเข้าสู่ระบบครั้งแรกในสภาพแวดล้อม Production
+
+---
+
+## 🛠️ วิธีการติดตั้งและเริ่มใช้งานระบบ (Getting Started)
+
+### ความต้องการของระบบ (Prerequisites)
+- **Node.js**: เวอร์ชั่น 20.x หรือ 22.x (แนะนำ LTS)
+- **Package Manager**: npm หรือ yarn
+
+### 1. คัดลอกและตั้งค่า Environment Variables
+คัดลอกไฟล์ตัวอย่าง `.env.example` เป็น `.env.local`:
+```bash
+cp .env.example .env.local
+```
+กำหนดค่าตัวแปรสำคัญใน `.env.local`:
+- `PORT`: พอร์ตสำหรับรันระบบ (ค่าเริ่มต้น `3005`)
+- `GEMINI_API_KEY`: API Key จาก Google AI Studio สำหรับระบบ RAG
+- `JWT_SECRET`: รหัสลับสำหรับสร้างและตรวจสอบ JSON Web Token
+- `LINE_CHANNEL_ID`, `LINE_CHANNEL_SECRET`, `LINE_CHANNEL_ACCESS_TOKEN`: ข้อมูล LINE Messaging API (กรณีเชื่อมต่อ LINE OA)
+- `N8N_API_KEY`: API Key สำหรับความปลอดภัยในการเชื่อมต่อกับ n8n
+
+### 2. ติดตั้ง Dependencies
 ```bash
 npm install
 ```
 
-### 2. สร้างและ Seed ฐานข้อมูล SQLite
+### 3. สร้างและ Seed ฐานข้อมูลเริ่มต้น
 ```bash
 npm run seed
 ```
 
-### 3. รัน Development Server
+### 4. รันระบบในโหมดพัฒนา (Development Mode)
 ```bash
 npm run dev
 ```
-เปิดเบราว์เซอร์ที่: `http://localhost:3000`
+ระบบจะเปิดให้บริการที่: `http://localhost:3005`
 
-### 4. รันคำสั่งทดสอบระบบ (Test Suite)
+### 5. การ Build และรันในโหมด Production
 ```bash
-npm run test:api
+npm run build
+npm run start
 ```
 
 ---
 
-## 📡 REST API Reference สำหรับ n8n AI & Sheets
+## 🧪 ชุดคำสั่งทดสอบระบบ (Test Suites)
 
-### 1. ตรวจสอบ LINE User ID สำหรับ AI Agent
+ระบบมีสคริปต์ทดสอบอัตโนมัติครอบคลุมฟังก์ชันสำคัญ:
+
+```bash
+# 1. ทดสอบ Backend REST API พื้นฐาน
+npm run test:api
+
+# 2. ทดสอบระบบแดชบอร์ดและการรวมรวมสถิติ (KPI Aggregation)
+npm run test:dashboard
+
+# 3. ทดสอบการดึงข้อมูลองค์ความรู้และการทำงานของ RAG Engine
+npm run test:knowledge
+
+# 4. ทดสอบการสังเคราะห์เสียงภาษาไทยถิ่นเหนือ (Kam Mueang Edge TTS)
+npm run test:dialect
+
+# 5. ทดสอบการรักษาความปลอดภัยของเส้นทาง (Security Routes & Access Control)
+npm run test:security
+```
+
+---
+
+## 📡 REST API Reference สำหรับการเชื่อมต่อภายนอก (Integrations)
+
+### 1. ตรวจสอบ LINE User ID สำหรับ AI Agent / n8n
 ```http
 POST /api/v1/n8n/verify-line-user
-Headers:
-  X-API-Key: fang_ai_n8n_live_sec_key_2026
-  Content-Type: application/json
+Content-Type: application/json
+X-API-Key: <YOUR_N8N_API_KEY>
 
-Body:
 {
-  "line_user_id": "U1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6"
+  "line_user_id": "<TARGET_LINE_USER_ID>"
 }
 ```
 
-### 2. ส่งออกข้อมูลไปยัง Google Sheets (One-way Sync)
+### 2. ซิงค์ข้อมูลกับระบบ Google Sheets CMS
 ```http
-POST /api/integrations/google-sheets/sync
-Headers:
-  X-API-Key: fang_ai_n8n_live_sec_key_2026
+POST /api/sheets-cms/sync-all
+Content-Type: application/json
+X-API-Key: <YOUR_API_KEY>
 ```
+*(การตั้งค่า Spreadsheet ID และการจับคู่ตาราง สามารถกำหนดได้ผ่านหน้าเว็บพอร์ทัล Settings > Integrations หรือ Environment Variables)*
 
 ---
 
@@ -92,32 +183,44 @@ Headers:
 
 ```
 PR4Fang_AI/
-├── data/
-│   └── pr4fang.db                     # SQLite Database File
-├── scripts/
+├── data/                              # ไดเรกทอรีจัดเก็บ SQLite Database และ Cache
+│   └── pr4fang.db                     # SQLite Database File (WAL Mode)
+├── docs/                              # เอกสารคู่มือ, แผนภาพสถาปัตยกรรม และภาคผนวก
+│   ├── APPENDIX_TECHNICAL_DOCUMENTATION.md
+│   ├── USER_JOURNEY_PR4FANG_AI_DRAFT1.md
+│   ├── appendix-gallery.html
+│   ├── schema.dbml
+│   └── images/appendix/               # ภาพแผนผังระบบสถาปัตยกรรม (SVG)
+├── google-apps-script/                # สคริปต์ Google Apps Script สำหรับเชื่อมต่อ Sheets
+├── public/                            # ไฟล์ Static Assets, ภาพประกอบ และ Audio Cache
+├── scripts/                           # สคริปต์ Seed ฐานข้อมูล และชุดทดสอบระบบอัตโนมัติ
 │   ├── seed.js                        # Database Seeding Script (4 ฝ่าย 23 งาน)
-│   └── test-api.js                    # Automated Test Runner (15 tests)
+│   ├── test-api.js                    # Automated API Test Suite
+│   ├── test-dashboard.js              # Dashboard KPI Test Suite
+│   ├── test-knowledge.js              # RAG Knowledge Retrieval Test Suite
+│   ├── test-dialect-voice.js          # Edge TTS Dialect Voice Test Suite
+│   └── test-security-routes.js        # Security & Authentication Route Test Suite
 ├── src/
-│   ├── app/                           # Next.js App Router
-│   │   ├── api/                       # Backend REST API Endpoints
-│   │   │   ├── auth/                  # login, logout, me, forgot, reset, change-pass
-│   │   │   ├── users/                 # list, create, edit, delete, reset-pass
-│   │   │   ├── departments/           # 2-level departments list
-│   │   │   ├── audit-logs/            # login audit logs
-│   │   │   ├── integrations/          # Google Sheets sync & export
-│   │   │   └── v1/n8n/                # n8n AI LINE verification & user scoping
-│   │   ├── login/                     # หน้า Login (C02, Wireframe 4.1)
-│   │   ├── forgot-password/           # หน้า Forgot Password
-│   │   ├── reset-password/            # หน้า Reset Password
-│   │   ├── profile/                   # หน้า My Profile & Change Password
-│   │   ├── users/                     # หน้ารายชื่อผู้ใช้, เพิ่ม, แก้ไข, ดูรายละเอียด
-│   │   ├── audit-logs/                # หน้าดูบันทึก Audit Logs
-│   │   ├── integrations/              # หน้าเชื่อมต่อ Google Sheets & n8n AI
-│   │   └── dashboard/                 # หน้าแดชบอร์ดภาพรวม (Phase 2 Preview)
-│   ├── components/                    # C01 - C20 Components (Material 3 Theme)
-│   ├── lib/                           # db.ts, auth.ts, integrations.ts
+│   ├── app/                           # Next.js App Router (Pages & API Routes)
+│   │   ├── api/                       # REST API Endpoints (Auth, Robot, RAG, LINE, CMS)
+│   │   ├── (auth)/                    # login, forgot-password, reset-password
+│   │   ├── dashboard/                 # ภาพรวมระบบและตัวชี้วัดหลัก
+│   │   ├── robot/ & robot-reception/  # ส่วนแสดงผลสำหรับหุ่นยนต์ต้อนรับอัจฉริยะ (Kiosk)
+│   │   ├── playground/                # ห้องทดสอบหุ่นยนต์และ AI Engine
+│   │   ├── knowledge/                 # คลังองค์ความรู้ดิจิทัล (CRUD, Categories, History)
+│   │   ├── line-oa/                   # การจัดการ LINE Official Account และ Rich Menu
+│   │   ├── analytics/                 # รายงานสถิติและผลการวิเคราะห์
+│   │   ├── sheets-cms/                # ตัวจัดการเชื่อมต่อ Google Sheets CMS
+│   │   ├── users/ & profile/          # จัดการข้อมูลและสิทธิ์ผู้ใช้งาน (RBAC)
+│   │   ├── audit-logs/                # บันทึกประวัติการเข้าใช้งานและกิจกรรมในระบบ
+│   │   ├── settings/                  # การตั้งค่าระบบ, ฝ่ายงาน และความปลอดภัย
+│   │   └── docs/                      # หน้านำเสนอเอกสารประกอบและสถาปัตยกรรมระบบ
+│   ├── components/                    # UI Components (Material Design 3 Palette)
+│   ├── lib/                           # Core Libraries & Services (db, rag-engine, tts, line, auth)
 │   └── types/                         # TypeScript Type Definitions
-├── n8n-workflow-pr4fang-ai.json       # Template n8n Workflow พร้อม Import
-├── tailwind.config.js                 # Material 3 Tonal Palette (#145C4B, #8B6F2E)
+├── supabase/                          # สคริปต์ Migration & Seed สำหรับ Supabase Cloud DB
+├── n8n-workflow-pr4fang-ai.json       # เทมเพลต n8n Workflow พร้อม Import
+├── tailwind.config.js                 # การตั้งค่าโทนสี Material Design 3
+├── tsconfig.json                      # การตั้งค่า TypeScript
 └── README.md
 ```
