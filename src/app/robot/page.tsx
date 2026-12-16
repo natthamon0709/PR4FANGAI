@@ -25,10 +25,13 @@ import {
   HelpCircle,
   Clock,
   Sparkle,
-  Bluetooth
+  Bluetooth,
+  MessageSquare,
+  Smile
 } from 'lucide-react';
 import { RAGPlaygroundResult } from '@/types/ai';
 import BluetoothConfigModal from '@/components/robot/BluetoothConfigModal';
+import RobotFaceView from '@/components/robot/RobotFaceView';
 
 interface ChatMessage {
   id: string;
@@ -67,6 +70,10 @@ export default function RobotReceptionPage() {
   const [systemReady, setSystemReady] = useState(true);
   const [isBtModalOpen, setIsBtModalOpen] = useState(false);
   const [btDeviceName, setBtDeviceName] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'kiosk' | 'face'>('kiosk');
+  const [speakingLevel, setSpeakingLevel] = useState(0);
+  const [handsFreeEnabled, setHandsFreeEnabled] = useState(true);
+  const [micPermissionNeeded, setMicPermissionNeeded] = useState(false);
   const [statusInfo, setStatusInfo] = useState<{
     model?: string;
     publishedKnowledgeCount?: number;
@@ -79,12 +86,20 @@ export default function RobotReceptionPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const welcomeAudioUrlRef = useRef<string | null>(null);
+  const pendingAudioUrlRef = useRef<string | null>(null);
+  const cancelRecordingRef = useRef<boolean>(false);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const hasSpokenRef = useRef<boolean>(false);
   const silenceStartRef = useRef<number | null>(null);
+  const isAutoListenSessionRef = useRef<boolean>(false);
+  const totalSpeechMsRef = useRef<number>(0);
+
+  const playbackAudioCtxRef = useRef<AudioContext | null>(null);
+  const playbackAnimFrameRef = useRef<number | null>(null);
+  const smoothedLevelRef = useRef<number>(0);
 
   // สร้างข้อความต้อนรับตามเพศของเสียงหุ่นยนต์
   const getWelcomeText = useCallback((gender: 'female' | 'male') => {
@@ -102,45 +117,203 @@ export default function RobotReceptionPage() {
     scrollToBottom();
   }, [messages, loading]);
 
-  // เล่นเสียงตอบกลับอัตโนมัติ (คืนค่าว่าเล่นสำเร็จหรือไม่)
+  // อ่านโหมดการแสดงผลจาก query string (?mode=face) หรือ localStorage
+  useEffect(() => {
+    try {
+      const modeParam = new URLSearchParams(window.location.search).get('mode');
+      if (modeParam === 'face' || modeParam === 'kiosk') {
+        setViewMode(modeParam);
+        localStorage.setItem('pr4fang_robot_mode', modeParam);
+      } else {
+        const savedMode = localStorage.getItem('pr4fang_robot_mode');
+        if (savedMode === 'face' || savedMode === 'kiosk') {
+          setViewMode(savedMode);
+        }
+      }
+    } catch {
+      // Ignore storage/URL access issues
+    }
+  }, []);
+
+  const handleChangeViewMode = useCallback((mode: 'kiosk' | 'face') => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('pr4fang_robot_mode', mode);
+    } catch {
+      // Ignore storage access issues
+    }
+  }, []);
+
+  // หยุดการวิเคราะห์คลื่นเสียงตอบกลับของ AI
+  const stopPlaybackAnalysis = useCallback(() => {
+    if (playbackAnimFrameRef.current) {
+      cancelAnimationFrame(playbackAnimFrameRef.current);
+      playbackAnimFrameRef.current = null;
+    }
+    smoothedLevelRef.current = 0;
+    setSpeakingLevel(0);
+  }, []);
+
+  // ปลดล็อก AudioContext เมื่อผู้ใช้แตะหน้าจอหรือกดปุ่ม (เพื่อใช้ AnalyserNode แบบไม่ทำให้เสียงเงียบ)
+  const unlockPlaybackAudioContext = useCallback(() => {
+    try {
+      const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtxClass) return;
+      if (!playbackAudioCtxRef.current || playbackAudioCtxRef.current.state === 'closed') {
+        playbackAudioCtxRef.current = new AudioCtxClass();
+      }
+      if (playbackAudioCtxRef.current.state === 'suspended') {
+        playbackAudioCtxRef.current.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore AudioContext unlock errors
+    }
+  }, []);
+
+  // ตรวจสอบว่า URL อยู่ origin เดียวกันหรือไม่ (ป้องกัน CORS taint กับ createMediaElementSource ที่ทำให้เสียงเงียบ)
+  const isSameOriginUrl = useCallback((targetUrl: string): boolean => {
+    if (targetUrl.startsWith('/')) return true;
+    try {
+      return new URL(targetUrl, window.location.origin).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // ทำความสะอาด AudioContext เมื่อ unmount
+  useEffect(() => {
+    return () => {
+      stopPlaybackAnalysis();
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current = null;
+      }
+      if (playbackAudioCtxRef.current) {
+        try {
+          playbackAudioCtxRef.current.close();
+        } catch {}
+        playbackAudioCtxRef.current = null;
+      }
+    };
+  }, [stopPlaybackAnalysis]);
+
+  // เล่นเสียงตอบกลับอัตโนมัติพร้อมวิเคราะห์ระดับเสียง Real-time Lip-Sync (คืนค่าว่าเล่นสำเร็จหรือไม่)
   const playAudioReply = useCallback((url: string): Promise<boolean> => {
     if (!url) return Promise.resolve(false);
     return new Promise((resolve) => {
       try {
+        stopPlaybackAnalysis();
         if (currentAudioRef.current) {
           currentAudioRef.current.pause();
           currentAudioRef.current = null;
         }
         const audio = new Audio(url);
+        audio.volume = 1.0;
         currentAudioRef.current = audio;
         setRobotStatus('speaking');
 
+        // เชื่อมต่อ Web Audio API AnalyserNode เฉพาะเมื่อ URL เป็น same-origin และ AudioContext พร้อมทำงาน (running)
+        // เพื่อป้องกันปัญหา cross-origin หรือ suspended AudioContext ทำให้เสียงไม่ออก
+        let analyser: AnalyserNode | null = null;
+        let dataArray: Uint8Array<ArrayBuffer> | null = null;
+        try {
+          const ctx = playbackAudioCtxRef.current;
+          if (ctx && ctx.state === 'running' && isSameOriginUrl(url)) {
+            const source = ctx.createMediaElementSource(audio);
+            analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.5;
+            source.connect(analyser);
+            analyser.connect(ctx.destination);
+            dataArray = new Uint8Array(analyser.frequencyBinCount);
+          }
+        } catch {
+          analyser = null;
+          dataArray = null;
+        }
+
+        let zeroFrames = 0;
+        const updateSpeakingLevel = () => {
+          if (currentAudioRef.current !== audio || audio.ended) {
+            stopPlaybackAnalysis();
+            return;
+          }
+
+          let target = 0;
+          if (!audio.paused) {
+            let rms = 0;
+            if (analyser && dataArray) {
+              analyser.getByteTimeDomainData(dataArray);
+              let sumSq = 0;
+              for (let i = 0; i < dataArray.length; i++) {
+                const centered = (dataArray[i] - 128) / 128;
+                sumSq += centered * centered;
+              }
+              rms = Math.sqrt(sumSq / dataArray.length);
+            }
+
+            if (rms < 0.004 && audio.currentTime > 0) {
+              zeroFrames += 1;
+            } else {
+              zeroFrames = 0;
+            }
+
+            if (!analyser || zeroFrames > 15) {
+              // Fallback envelope ให้ปากขยับตามจังหวะการพูดอย่างเป็นธรรมชาติ
+              const t = performance.now() / 1000;
+              target = Math.max(
+                0.1,
+                Math.min(
+                  0.95,
+                  0.44 + 0.26 * Math.sin(t * 11.2) + 0.17 * Math.sin(t * 18.7) + 0.11 * Math.cos(t * 6.3)
+                )
+              );
+            } else {
+              target = Math.max(0, Math.min(1, rms * 4.5));
+            }
+          }
+
+          const alpha = target > smoothedLevelRef.current ? 0.45 : 0.25;
+          smoothedLevelRef.current += (target - smoothedLevelRef.current) * alpha;
+          setSpeakingLevel(smoothedLevelRef.current);
+
+          playbackAnimFrameRef.current = requestAnimationFrame(updateSpeakingLevel);
+        };
+
         audio.onended = () => {
+          stopPlaybackAnalysis();
           setRobotStatus('idle');
           resolve(true);
         };
         audio.onerror = () => {
+          stopPlaybackAnalysis();
           setRobotStatus('idle');
           resolve(false);
         };
 
         audio.play()
           .then(() => {
+            pendingAudioUrlRef.current = null;
             setAutoplayBlocked(false);
+            playbackAnimFrameRef.current = requestAnimationFrame(updateSpeakingLevel);
             resolve(true);
           })
           .catch((err) => {
             console.log('Audio autoplay blocked by browser policy:', err);
+            pendingAudioUrlRef.current = url;
+            setAutoplayBlocked(true);
+            stopPlaybackAnalysis();
             setRobotStatus('idle');
             resolve(false);
           });
       } catch (err) {
         console.error('Play audio error:', err);
+        stopPlaybackAnalysis();
         setRobotStatus('idle');
         resolve(false);
       }
     });
-  }, []);
+  }, [isSameOriginUrl, stopPlaybackAnalysis]);
 
   // ดึงและเล่นเสียงต้อนรับอัตโนมัติ (พร้อม fallback แตะหน้าจอเมื่อติด autoplay)
   const playWelcomeAudio = useCallback(async (gender: 'female' | 'male') => {
@@ -273,6 +446,7 @@ export default function RobotReceptionPage() {
     const text = (questionToSend || input).trim();
     if (!text || loading) return;
 
+    unlockPlaybackAudioContext();
     if (!questionToSend) setInput('');
     const userMsgId = 'usr-' + Date.now();
     const nowTime = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
@@ -371,20 +545,62 @@ export default function RobotReceptionPage() {
     analyserRef.current = null;
     hasSpokenRef.current = false;
     silenceStartRef.current = null;
+    totalSpeechMsRef.current = 0;
     setHasSpoken(false);
     setMicVolume(0);
   };
 
+  // ยกเลิกการอัดเสียงโดยไม่ส่งไปยัง AI
+  const cancelRecording = useCallback(() => {
+    cancelRecordingRef.current = true;
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+    cleanupAudioContext();
+    setRobotStatus('idle');
+  }, []);
+
   // เริ่มอัดเสียงพูด (Voice Recording พร้อมตรวจจับความเงียบ 1.2 วินาทีแล้วส่งอัตโนมัติ)
-  const startRecording = async () => {
+  const startRecording = async (options?: { silentError?: boolean }) => {
+    if (loading) return;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') return;
+
+    // หยุดเสียง AI ที่กำลังพูดอยู่หากผู้ใช้เริ่มพูดแทรก (Barge-in)
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+      stopPlaybackAnalysis();
+    }
+
+    if (!options?.silentError) {
+      unlockPlaybackAudioContext();
+    }
+
+    isAutoListenSessionRef.current = Boolean(options?.silentError);
+    totalSpeechMsRef.current = 0;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+      setMicPermissionNeeded(false);
+      cancelRecordingRef.current = false;
+
       const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
       const mediaRecorder = new MediaRecorder(stream, { mimeType });
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
-      // AudioContext + Analyser สำหรับ Silence Detection (VAD)
+      // AudioContext + Analyser สำหรับ Silence Detection (VAD) พร้อมปรับ Noise Floor อัตโนมัติ
       try {
         const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtxClass) {
@@ -392,42 +608,87 @@ export default function RobotReceptionPage() {
           const source = audioCtx.createMediaStreamSource(stream);
           const analyser = audioCtx.createAnalyser();
           analyser.fftSize = 256;
-          analyser.smoothingTimeConstant = 0.3;
+          analyser.smoothingTimeConstant = 0.4;
           source.connect(analyser);
 
           audioContextRef.current = audioCtx;
           analyserRef.current = analyser;
           hasSpokenRef.current = false;
           silenceStartRef.current = null;
+          totalSpeechMsRef.current = 0;
           setHasSpoken(false);
           setMicVolume(0);
 
           const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const binHz = audioCtx.sampleRate / analyser.fftSize;
+          const minBin = Math.max(1, Math.floor(300 / binHz));
+          const maxBin = Math.min(dataArray.length - 1, Math.ceil(3400 / binHz));
+
+          const recordingStartTime = Date.now();
+          let lastFrameTime = recordingStartTime;
+          let noiseFloor = 12;
+          let calibrationSum = 0;
+          let calibrationCount = 0;
+          let speechStreakMs = 0;
+          let microGapMs = 0;
+
           const checkVolume = () => {
             if (!analyserRef.current) return;
+            const now = Date.now();
+            const dt = Math.min(100, Math.max(0, now - lastFrameTime));
+            lastFrameTime = now;
+
             analyserRef.current.getByteFrequencyData(dataArray);
             let sum = 0;
-            for (let i = 0; i < dataArray.length; i++) {
+            const binCount = Math.max(1, maxBin - minBin + 1);
+            for (let i = minBin; i <= maxBin; i++) {
               sum += dataArray[i];
             }
-            const average = sum / dataArray.length;
-            setMicVolume(Math.min(100, Math.round(average * 2)));
+            const voiceAvg = sum / binCount;
+            setMicVolume(Math.min(100, Math.round(voiceAvg * 1.8)));
 
-            // เกณฑ์ความดัง: > 10 ถือว่ามีผู้ใช้กำลังพูด
-            if (average > 10) {
-              if (!hasSpokenRef.current) {
+            const elapsed = now - recordingStartTime;
+            // ช่วง 450ms แรก: วัดระดับเสียงรบกวนรอบห้อง (ข้าม 120ms แรกที่ไมค์อาจมีเสียงคลิก)
+            if (elapsed < 450) {
+              if (elapsed >= 120) {
+                calibrationSum += voiceAvg;
+                calibrationCount += 1;
+                noiseFloor = calibrationSum / calibrationCount;
+              }
+              animFrameRef.current = requestAnimationFrame(checkVolume);
+              return;
+            }
+
+            const speechThreshold = Math.max(26, Math.min(75, noiseFloor * 2.0 + 12));
+
+            if (voiceAvg > speechThreshold) {
+              speechStreakMs += dt;
+              microGapMs = 0;
+              totalSpeechMsRef.current += dt;
+
+              // ต้องมีเสียงพูดต่อเนื่อง >= 320ms จึงจะถือว่าเริ่มพูดจริง (กันเสียงรบกวนสั้นๆ)
+              if (!hasSpokenRef.current && speechStreakMs >= 320) {
                 hasSpokenRef.current = true;
                 setHasSpoken(true);
               }
               silenceStartRef.current = null;
-            } else if (hasSpokenRef.current) {
-              // พูดไปแล้ว และเริ่มเงียบ
-              if (silenceStartRef.current === null) {
-                silenceStartRef.current = Date.now();
-              } else if (Date.now() - silenceStartRef.current >= 1200) {
-                // เงียบต่อเนื่อง 1.2 วินาที ตัดส่งคำถามอัตโนมัติทันที
-                stopRecording();
-                return;
+            } else {
+              if (!hasSpokenRef.current) {
+                // ปรับระดับ noiseFloor ตามสภาพแวดล้อมอย่างช้าๆ ขณะยังไม่มีคนพูด
+                noiseFloor = noiseFloor * 0.98 + voiceAvg * 0.02;
+                microGapMs += dt;
+                if (microGapMs > 150) {
+                  speechStreakMs = 0;
+                }
+              } else if (voiceAvg <= speechThreshold * 0.85) {
+                // พูดไปแล้ว และเริ่มเงียบ
+                if (silenceStartRef.current === null) {
+                  silenceStartRef.current = now;
+                } else if (now - silenceStartRef.current >= 1500) {
+                  // เงียบต่อเนื่อง 1.5 วินาที ตัดส่งคำถามอัตโนมัติทันที
+                  stopRecording();
+                  return;
+                }
               }
             }
 
@@ -447,9 +708,27 @@ export default function RobotReceptionPage() {
 
       mediaRecorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
+        const hadSpeech = hasSpokenRef.current;
+        const spokenMs = totalSpeechMsRef.current;
+        const isAuto = isAutoListenSessionRef.current;
         cleanupAudioContext();
+
+        if (cancelRecordingRef.current) {
+          cancelRecordingRef.current = false;
+          setRobotStatus('idle');
+          return;
+        }
+        if (isAuto && (!hadSpeech || spokenMs < 350)) {
+          setRobotStatus('idle');
+          return;
+        }
+        if (!isAuto && audioChunksRef.current.length === 0) {
+          setRobotStatus('idle');
+          return;
+        }
+
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-        await handleSendAudio(audioBlob, mimeType);
+        await handleSendAudio(audioBlob, mimeType, isAuto);
       };
 
       mediaRecorder.start();
@@ -459,15 +738,24 @@ export default function RobotReceptionPage() {
       timerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => {
           if (prev >= 45) { // ป้องกันอัดค้างเกิน 45 วินาที
-            stopRecording();
+            if (hasSpokenRef.current) {
+              stopRecording();
+            } else {
+              cancelRecording();
+            }
             return prev;
           }
           return prev + 1;
         });
       }, 1000);
     } catch (err: any) {
-      alert('ไม่สามารถเข้าถึงไมโครโฟนได้: ' + (err.message || 'กรุณาอนุญาตการใช้งานไมโครโฟนในเบราว์เซอร์'));
-      setRobotStatus('idle');
+      if (options?.silentError) {
+        setMicPermissionNeeded(true);
+        setRobotStatus('idle');
+      } else {
+        alert('ไม่สามารถเข้าถึงไมโครโฟนได้: ' + (err.message || 'กรุณาอนุญาตการใช้งานไมโครโฟนในเบราว์เซอร์'));
+        setRobotStatus('idle');
+      }
     }
   };
 
@@ -476,13 +764,37 @@ export default function RobotReceptionPage() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
-      if (timerRef.current) clearInterval(timerRef.current);
-      cleanupAudioContext();
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
     }
   };
 
+  // เปิดรับเสียงอัตโนมัติ (Hands-free Auto-Listen) เมื่ออยู่ในโหมดหน้าตาหุ่นยนต์และว่าง
+  useEffect(() => {
+    if (
+      viewMode !== 'face' ||
+      !handsFreeEnabled ||
+      micPermissionNeeded ||
+      robotStatus !== 'idle' ||
+      isRecording ||
+      loading ||
+      isBtModalOpen
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      startRecording({ silentError: true });
+    }, 1000);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, handsFreeEnabled, micPermissionNeeded, robotStatus, isRecording, loading, isBtModalOpen]);
+
   // ส่งข้อมูลเสียงไปยัง API
-  const handleSendAudio = async (blob: Blob, mimeType: string) => {
+  const handleSendAudio = async (blob: Blob, mimeType: string, isAutoListen = false) => {
     const reader = new FileReader();
     reader.readAsDataURL(blob);
     reader.onloadend = async () => {
@@ -519,15 +831,23 @@ export default function RobotReceptionPage() {
         const data = await res.json();
         if (res.ok && data.result) {
           const resData: RAGPlaygroundResult = data.result;
+          const transcript = (resData.transcribedQuestion || '').trim();
+
+          // หากเป็นการฟังอัตโนมัติแต่ถอดเสียงไม่ได้คำพูดจริง (เสียงรบกวน) ให้ข้ามโดยไม่ตอบกลับวนลูป
+          if (isAutoListen && transcript.length < 2) {
+            setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+            setRobotStatus('idle');
+            return;
+          }
 
           // ปรับปรุงข้อความของผู้ใช้ด้วยข้อความที่ถอดเสียงได้
-          if (resData.transcribedQuestion) {
+          if (transcript) {
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === userMsgId
                   ? {
                       ...m,
-                      text: `🎙️ "${resData.transcribedQuestion}"`
+                      text: `🎙️ "${transcript}"`
                     }
                   : m
               )
@@ -587,6 +907,7 @@ export default function RobotReceptionPage() {
 
   // รีเซ็ตการสนทนาเพื่อต้อนรับผู้ใช้งานคนใหม่
   const handleResetSession = () => {
+    stopPlaybackAnalysis();
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current = null;
@@ -621,6 +942,75 @@ export default function RobotReceptionPage() {
       });
     }
   };
+
+  const latestAiMessage = [...messages].reverse().find((m) => m.sender === 'ai');
+  const latestAiText = latestAiMessage?.text || '';
+  const latestAudioUrl = latestAiMessage?.result?.audioUrl || welcomeAudioUrlRef.current || null;
+
+  if (viewMode === 'face') {
+    return (
+      <>
+        <RobotFaceView
+          status={robotStatus}
+          speakingLevel={speakingLevel}
+          micVolume={micVolume}
+          isRecording={isRecording}
+          hasSpoken={hasSpoken}
+          recordingSeconds={recordingSeconds}
+          botGender={botGender}
+          latestAiText={latestAiText}
+          latestAudioUrl={latestAudioUrl}
+          autoplayBlocked={autoplayBlocked}
+          autoSpeak={autoSpeak}
+          handsFreeEnabled={handsFreeEnabled}
+          micPermissionNeeded={micPermissionNeeded}
+          isFullscreen={isFullscreen}
+          btDeviceName={btDeviceName}
+          onStartRecording={() => startRecording()}
+          onStopRecording={stopRecording}
+          onSwitchToKiosk={() => {
+            if (isRecording) cancelRecording();
+            handleChangeViewMode('kiosk');
+          }}
+          onToggleGender={handleToggleGender}
+          onToggleAutoSpeak={() => setAutoSpeak((prev) => !prev)}
+          onToggleHandsFree={() => {
+            if (handsFreeEnabled && isRecording) {
+              cancelRecording();
+            }
+            setHandsFreeEnabled((prev) => !prev);
+          }}
+          onEnableMic={() => {
+            unlockPlaybackAudioContext();
+            setMicPermissionNeeded(false);
+            startRecording();
+          }}
+          onToggleFullscreen={toggleFullscreen}
+          onOpenBluetooth={() => setIsBtModalOpen(true)}
+          onReplayAudio={() => {
+            unlockPlaybackAudioContext();
+            if (latestAudioUrl) playAudioReply(latestAudioUrl);
+          }}
+          onUnlockAutoplay={() => {
+            unlockPlaybackAudioContext();
+            const targetUrl = pendingAudioUrlRef.current || welcomeAudioUrlRef.current;
+            if (targetUrl) {
+              playAudioReply(targetUrl);
+              setAutoplayBlocked(false);
+            }
+          }}
+        />
+        <BluetoothConfigModal
+          isOpen={isBtModalOpen}
+          onClose={() => {
+            setIsBtModalOpen(false);
+            setBtDeviceName(localStorage.getItem('pr4fang_robot_bt_name'));
+          }}
+          voiceGender={botGender}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#e9efeb] text-[#1c2a25] flex flex-col justify-between font-sans selection:bg-[#9b1008] selection:text-white p-2 sm:p-4 md:p-6 transition-all">
@@ -671,6 +1061,29 @@ export default function RobotReceptionPage() {
                   : 'หุ่นยนต์พร้อมให้บริการ'}
               </span>
               <span className="sm:hidden">พร้อมใช้</span>
+            </div>
+
+            {/* View Mode Switcher (Kiosk Chat / Robot Face) */}
+            <div className="flex items-center rounded-xl border border-[#e6ebe7] bg-[#fbfcfb] p-0.5 shadow-2xs">
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('kiosk')}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 bg-[#9b1008] text-white shadow-2xs"
+                title="โหมดแชทคีออสพร้อมข้อมูลอ้างอิง"
+                aria-current="page"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">แชทคีออส</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('face')}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 text-[#718078] hover:text-[#1c2a25]"
+                title="โหมดหน้าตาหุ่นยนต์เต็มจอ (ขยับตามเสียง AI)"
+              >
+                <Smile className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">หน้าตาหุ่นยนต์</span>
+              </button>
             </div>
 
             {/* Gender Switcher (Female / Male) */}
@@ -1279,7 +1692,7 @@ export default function RobotReceptionPage() {
                   {/* Big Touch Mic Button */}
                   <button
                     type="button"
-                    onClick={startRecording}
+                    onClick={() => startRecording()}
                     disabled={loading}
                     className="w-12 h-12 rounded-2xl bg-[#fff0ef] hover:bg-[#fee2e2] text-[#9b1008] border border-[#f0ddda] flex items-center justify-center transition-all flex-shrink-0 shadow-sm active:scale-95 disabled:opacity-40"
                     title="แตะเพื่อพูดภาษาไทยหรือคำเมือง"
