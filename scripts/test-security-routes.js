@@ -169,6 +169,25 @@ async function runTests() {
     assert(location && location.includes('/dashboard'), `Expected redirect to /dashboard, got ${location}`);
   });
 
+  await testAsync('Admin-only page /robot-hardware redirects unauthenticated users to /login', async () => {
+    const res = await middleware(mockRequest('/robot-hardware'));
+    assert(res.status === 307 || res.status === 302, `Expected redirect, got ${res.status}`);
+    const location = res.headers.get('location');
+    assert(location && location.includes('/login'), `Expected redirect to /login, got ${location}`);
+  });
+
+  await testAsync('Admin-only page /robot-hardware blocks staff and redirects to /dashboard', async () => {
+    const res = await middleware(mockRequest('/robot-hardware', staffToken));
+    assert(res.status === 307 || res.status === 302, `Expected redirect, got ${res.status}`);
+    const location = res.headers.get('location');
+    assert(location && location.includes('/dashboard'), `Expected redirect to /dashboard, got ${location}`);
+  });
+
+  await testAsync('Admin-only page /robot-hardware allows administrator', async () => {
+    const res = await middleware(mockRequest('/robot-hardware', adminToken));
+    assert(res.status === 200, `Expected 200, got ${res.status}`);
+  });
+
   await testAsync('Staff can access own preferences /settings/my-preferences', async () => {
     const res = await middleware(mockRequest('/settings/my-preferences', staffToken));
     assert(res.status === 200, `Expected 200, got ${res.status}`);

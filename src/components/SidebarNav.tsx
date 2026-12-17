@@ -18,6 +18,7 @@ import {
   LayoutGrid,
   Settings,
   UserCheck,
+  Cpu,
   X,
   LucideIcon
 } from 'lucide-react';
@@ -77,6 +78,12 @@ export default function SidebarNav({
         { label: 'ตั้งค่าเครื่องมือ AI', href: '/ai-engine/settings', icon: Zap, adminOnly: true, badge: 'Admin' },
         { label: 'ทดสอบ AI (Playground)', href: '/ai-engine/playground', icon: Bot, badge: 'Live' },
         { label: 'บันทึกการสนทนา (AI Logs)', href: '/ai-logs', icon: ShieldCheck },
+      ],
+    },
+    {
+      title: 'หุ่นยนต์และฮาร์ดแวร์ (Robot)',
+      items: [
+        { label: 'ควบคุมและ Sync แขนหุ่นยนต์', href: '/robot-hardware', icon: Cpu, adminOnly: true, badge: 'HW' },
       ],
     },
     {

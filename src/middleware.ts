@@ -34,7 +34,8 @@ const ADMIN_ONLY_PAGES = [
   '/integrations',
   '/line-oa/rich-menu',
   '/line-oa/followers',
-  '/ai-engine/settings'
+  '/ai-engine/settings',
+  '/robot-hardware'
 ];
 
 export async function middleware(req: NextRequest) {

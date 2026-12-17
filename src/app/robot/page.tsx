@@ -32,6 +32,15 @@ import {
 import { RAGPlaygroundResult } from '@/types/ai';
 import BluetoothConfigModal from '@/components/robot/BluetoothConfigModal';
 import RobotFaceView from '@/components/robot/RobotFaceView';
+import {
+  RobotArmHardwareConfig,
+  RobotSyncStateKey,
+} from '@/types/robot-hardware';
+import {
+  buildMovePayload,
+  playGestureSequence,
+  publishRobotArmEvent,
+} from '@/lib/robot-arm-transport';
 
 interface ChatMessage {
   id: string;
@@ -100,6 +109,9 @@ export default function RobotReceptionPage() {
   const playbackAudioCtxRef = useRef<AudioContext | null>(null);
   const playbackAnimFrameRef = useRef<number | null>(null);
   const smoothedLevelRef = useRef<number>(0);
+  const armConfigRef = useRef<RobotArmHardwareConfig | null>(null);
+  const armWsRef = useRef<WebSocket | null>(null);
+  const armGestureAbortRef = useRef<boolean>(false);
 
   // สร้างข้อความต้อนรับตามเพศของเสียงหุ่นยนต์
   const getWelcomeText = useCallback((gender: 'female' | 'male') => {
@@ -421,6 +433,94 @@ export default function RobotReceptionPage() {
     }
     checkStatus();
   }, [getWelcomeText, playWelcomeAudio]);
+
+  // โหลดการตั้งค่าแขนหุ่นยนต์และเปิดช่องทาง Wi-Fi Direct (ถ้าเปิดใช้งาน)
+  const dispatchArmSyncState = useCallback((stateKey: RobotSyncStateKey) => {
+    try {
+      const cfg = armConfigRef.current;
+      const mappedGestureId = cfg?.stateMapping?.[stateKey] || undefined;
+
+      // 1. ส่งสัญญาณข้ามแท็บ (BroadcastChannel) ไปยังหน้า Admin /robot-hardware
+      publishRobotArmEvent({
+        type: 'robot_state_change',
+        state: stateKey,
+        gestureId: mappedGestureId,
+        source: '/robot',
+        timestamp: Date.now(),
+      });
+
+      // 2. หากเปิด Auto-Sync และตั้งค่า Wi-Fi (WebSocket / HTTP) ไว้ ให้ส่งตรงไปยังบอร์ดแบบ non-blocking
+      if (!cfg || !cfg.enabled || !mappedGestureId) return;
+      if (cfg.activeProtocol !== 'websocket' && cfg.activeProtocol !== 'http') return;
+
+      const gesture = cfg.gestures.find((g) => g.id === mappedGestureId);
+      if (!gesture) return;
+
+      armGestureAbortRef.current = true;
+      setTimeout(() => {
+        armGestureAbortRef.current = false;
+        playGestureSequence({
+          gesture,
+          channels: cfg.channels,
+          shouldAbort: () => armGestureAbortRef.current,
+          onApplyAngles: async (nextAngles, speed) => {
+            const payload = buildMovePayload(cfg.channels, nextAngles, speed || cfg.defaultSpeed);
+            if (cfg.activeProtocol === 'websocket') {
+              const ws = armWsRef.current;
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(payload));
+              }
+            } else if (cfg.activeProtocol === 'http' && cfg.httpUrl) {
+              fetch(cfg.httpUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              }).catch(() => {});
+            }
+          },
+        }).catch(() => {});
+      }, 40);
+    } catch {
+      // Ignore hardware sync errors so Kiosk UI/TTS never blocks
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/robot/hardware')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.config) return;
+        const cfg: RobotArmHardwareConfig = data.config;
+        armConfigRef.current = cfg;
+
+        if (cfg.enabled && cfg.activeProtocol === 'websocket' && cfg.wsUrl) {
+          try {
+            const ws = new WebSocket(cfg.wsUrl);
+            armWsRef.current = ws;
+            ws.onerror = () => {};
+          } catch {}
+        }
+
+        // ส่งท่าทางต้อนรับเมื่อเปิดหน้า
+        dispatchArmSyncState('greeting');
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      armGestureAbortRef.current = true;
+      try {
+        armWsRef.current?.close();
+      } catch {}
+      armWsRef.current = null;
+    };
+  }, [dispatchArmSyncState]);
+
+  // ซิงก์สถานะ robotStatus ปัจจุบันไปยังแขนหุ่นยนต์อัตโนมัติ
+  useEffect(() => {
+    dispatchArmSyncState(robotStatus);
+  }, [robotStatus, dispatchArmSyncState]);
 
   // สลับเพศเสียงของ Bot (หญิง/ชาย)
   const handleToggleGender = (newGender: 'female' | 'male') => {
@@ -914,6 +1014,7 @@ export default function RobotReceptionPage() {
     }
     setRobotStatus('idle');
     setActiveSources([]);
+    dispatchArmSyncState('greeting');
     const polite = botGender === 'female' ? 'ค่ะ' : 'ครับ';
     const politeParticle = botGender === 'female' ? 'นะคะ' : 'ครับ';
     setMessages([
