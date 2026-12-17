@@ -489,6 +489,23 @@ export default function RobotHardwarePage() {
     }
   };
 
+  const handlePushConfigToBoard = async () => {
+    if (!transportRef.current?.connected) {
+      return { ok: false, error: 'กรุณาเชื่อมต่อ Hardware บนหน้าหลักก่อนส่งค่า' };
+    }
+    const sorted = [...config.channels].sort((a, b) => a.channel - b.channel);
+    const pins = sorted.map((c) => c.pin);
+    const homes = sorted.map((c) => c.homeAngle);
+    return transportRef.current.sendCommand({ cmd: 'config', pins, homes });
+  };
+
+  const handlePushWifiToBoard = async (ssid: string, pass: string) => {
+    if (!transportRef.current?.connected) {
+      return { ok: false, error: 'กรุณาเชื่อมต่อ Hardware บนหน้าหลักก่อนส่งค่า Wi-Fi' };
+    }
+    return transportRef.current.sendCommand({ cmd: 'wifi', ssid, pass });
+  };
+
   if (loading || !currentUser) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-surface">
@@ -543,7 +560,7 @@ export default function RobotHardwarePage() {
               className="px-3.5 py-2 rounded-xl border border-outline bg-surface-card hover:bg-surface-variant text-xs font-semibold text-onSurface flex items-center gap-1.5 transition-colors shadow-xs"
             >
               <Code2 className="w-3.5 h-3.5 text-secondary-dark" />
-              <span>โค้ด ESP32 Firmware</span>
+              <span>แฟลช &amp; ตั้งค่าบอร์ด ESP32</span>
             </button>
 
             <button
@@ -1439,6 +1456,9 @@ export default function RobotHardwarePage() {
         onClose={() => setFirmwareModalOpen(false)}
         channels={config.channels}
         baudRate={config.serialBaudRate}
+        connected={connected}
+        onPushConfigToBoard={handlePushConfigToBoard}
+        onPushWifiToBoard={handlePushWifiToBoard}
       />
     </DashboardLayout>
   );

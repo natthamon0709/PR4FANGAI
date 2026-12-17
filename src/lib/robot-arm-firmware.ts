@@ -12,15 +12,19 @@ export function generateEsp32Firmware(
     .join('\n');
 
   return `/*
- * PR4Fang AI - Dual Robot Arm Controller Firmware (ESP32)
+ * PR4Fang AI - Dual Robot Arm Controller Firmware (ESP32 + NVS Live Config)
  * รองรับโปรโตคอล JSON ผ่าน USB Serial (${baudRate} bps) และ Wi-Fi WebSocket (:81)
  *
- * ไลบรารีที่ต้องติดตั้งใน Arduino IDE:
+ * จุดเด่นเวอร์ชัน NVS:
+ *   - แฟลชลงบอร์ดครั้งเดียว จากนั้นสามารถส่งค่า GPIO Pin, Home Angle และ Wi-Fi
+ *     จากหน้าเว็บ /robot-hardware เข้ามาบันทึกในหน่วยความจำถาวร (NVS Preferences) ได้ทันที
+ *
+ * ไลบรารีที่ต้องติดตั้งใน Arduino IDE (กรณีคอมไพล์เอง):
  *   1. ESP32Servo (by Kevin Harrington)
  *   2. ArduinoJson (by Benoit Blanchon, v6/v7)
  *   3. WebSockets (by Markus Sattler) - สำหรับโหมด Wi-Fi
  *
- * การต่อสาย Servo Channels ปัจจุบัน:
+ * การต่อสาย Servo Channels เริ่มต้น:
 ${commentsList}
  */
 
@@ -28,36 +32,106 @@ ${commentsList}
 #include <WebSocketsServer.h>
 #include <ESP32Servo.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 
-// ตั้งค่า Wi-Fi (เว้นว่างได้หากใช้งานผ่าน USB Serial อย่างเดียว)
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
+// ค่าเริ่มต้น Wi-Fi (สามารถอัปเดตผ่านคำสั่ง {"cmd":"wifi","ssid":"...","pass":"..."} จากหน้าเว็บได้)
+const char* DEFAULT_WIFI_SSID = "";
+const char* DEFAULT_WIFI_PASS = "";
 
-const int SERVO_COUNT = ${servoCount};
-const int SERVO_PINS[SERVO_COUNT] = { ${pinsList} };
-const int HOME_ANGLES[SERVO_COUNT] = { ${homesList} };
+const int MAX_SERVOS = 12;
+const int DEFAULT_SERVO_COUNT = ${servoCount};
+const int DEFAULT_PINS[DEFAULT_SERVO_COUNT] = { ${pinsList} };
+const int DEFAULT_HOMES[DEFAULT_SERVO_COUNT] = { ${homesList} };
 
-Servo servos[SERVO_COUNT];
-int currentAngles[SERVO_COUNT];
+Preferences prefs;
+int servoCount = DEFAULT_SERVO_COUNT;
+int servoPins[MAX_SERVOS];
+int homeAngles[MAX_SERVOS];
+int currentAngles[MAX_SERVOS];
+Servo servos[MAX_SERVOS];
 bool estopActive = false;
+bool wsStarted = false;
+
+String savedSsid = "";
+String savedPass = "";
 
 WebSocketsServer webSocket = WebSocketsServer(81);
 String serialBuffer = "";
 
+void attachAllServos() {
+  for (int i = 0; i < servoCount; i++) {
+    servos[i].setPeriodHertz(50);
+    servos[i].attach(servoPins[i], 500, 2400);
+  }
+}
+
+void detachAllServos() {
+  for (int i = 0; i < MAX_SERVOS; i++) {
+    if (servos[i].attached()) {
+      servos[i].detach();
+    }
+  }
+}
+
 void moveHome() {
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    currentAngles[i] = HOME_ANGLES[i];
+  for (int i = 0; i < servoCount; i++) {
+    currentAngles[i] = homeAngles[i];
     servos[i].write(currentAngles[i]);
   }
 }
 
+void loadConfigFromNvs() {
+  prefs.begin("pr4fang_arm", true);
+  int storedCount = prefs.getInt("count", 0);
+  if (storedCount > 0 && storedCount <= MAX_SERVOS) {
+    servoCount = storedCount;
+    for (int i = 0; i < servoCount; i++) {
+      servoPins[i] = prefs.getInt(("pin_" + String(i)).c_str(), i < DEFAULT_SERVO_COUNT ? DEFAULT_PINS[i] : 32);
+      homeAngles[i] = prefs.getInt(("home_" + String(i)).c_str(), i < DEFAULT_SERVO_COUNT ? DEFAULT_HOMES[i] : 90);
+    }
+  } else {
+    servoCount = DEFAULT_SERVO_COUNT;
+    for (int i = 0; i < servoCount; i++) {
+      servoPins[i] = DEFAULT_PINS[i];
+      homeAngles[i] = DEFAULT_HOMES[i];
+    }
+  }
+  savedSsid = prefs.getString("ssid", DEFAULT_WIFI_SSID);
+  savedPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
+  prefs.end();
+}
+
+void connectWifiAndStartWs() {
+  if (savedSsid.length() == 0 || savedSsid == "YOUR_WIFI_SSID") return;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+  unsigned long startWait = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startWait < 8000) {
+    delay(250);
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("{\\"ok\\":true,\\"ip\\":\\"");
+    Serial.print(WiFi.localIP());
+    Serial.println("\\"}");
+    if (!wsStarted) {
+      webSocket.begin();
+      wsStarted = true;
+    }
+  }
+}
+
+void sendReply(const String& res, int wsClientNum) {
+  Serial.println(res);
+  if (wsClientNum >= 0 && wsStarted) {
+    webSocket.sendTXT(wsClientNum, res);
+  }
+}
+
 void handleJsonCommand(const String& jsonStr, int wsClientNum = -1) {
-  StaticJsonDocument<1024> doc;
+  StaticJsonDocument<1536> doc;
   DeserializationError err = deserializeJson(doc, jsonStr);
   if (err) {
-    String errMsg = "{\\"ok\\":false,\\"error\\":\\"invalid_json\\"}";
-    Serial.println(errMsg);
-    if (wsClientNum >= 0) webSocket.sendTXT(wsClientNum, errMsg);
+    sendReply("{\\"ok\\":false,\\"error\\":\\"invalid_json\\"}", wsClientNum);
     return;
   }
 
@@ -65,51 +139,85 @@ void handleJsonCommand(const String& jsonStr, int wsClientNum = -1) {
 
   if (strcmp(cmd, "estop") == 0) {
     estopActive = true;
-    for (int i = 0; i < SERVO_COUNT; i++) {
-      servos[i].detach();
-    }
-    String res = "{\\"ok\\":true,\\"cmd\\":\\"estop\\"}";
-    Serial.println(res);
-    if (wsClientNum >= 0) webSocket.sendTXT(wsClientNum, res);
+    detachAllServos();
+    sendReply("{\\"ok\\":true,\\"cmd\\":\\"estop\\"}", wsClientNum);
     return;
   }
 
   if (strcmp(cmd, "ping") == 0) {
-    String res = "{\\"ok\\":true,\\"cmd\\":\\"pong\\",\\"estop\\":" + String(estopActive ? "true" : "false") + "}";
-    Serial.println(res);
-    if (wsClientNum >= 0) webSocket.sendTXT(wsClientNum, res);
+    String ip = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
+    String res = "{\\"ok\\":true,\\"cmd\\":\\"pong\\",\\"estop\\":" + String(estopActive ? "true" : "false") +
+                 ",\\"servos\\":" + String(servoCount) + ",\\"ip\\":\\"" + ip + "\\"}";
+    sendReply(res, wsClientNum);
     return;
   }
 
   if (strcmp(cmd, "home") == 0) {
     if (estopActive) {
-      for (int i = 0; i < SERVO_COUNT; i++) servos[i].attach(SERVO_PINS[i]);
+      attachAllServos();
       estopActive = false;
     }
     moveHome();
-    String res = "{\\"ok\\":true,\\"cmd\\":\\"home\\"}";
-    Serial.println(res);
-    if (wsClientNum >= 0) webSocket.sendTXT(wsClientNum, res);
+    sendReply("{\\"ok\\":true,\\"cmd\\":\\"home\\"}", wsClientNum);
+    return;
+  }
+
+  if (strcmp(cmd, "config") == 0) {
+    JsonArray pinsArr = doc["pins"].as<JsonArray>();
+    JsonArray homesArr = doc["homes"].as<JsonArray>();
+    int nextCount = pinsArr.size();
+    if (nextCount > 0 && nextCount <= MAX_SERVOS) {
+      detachAllServos();
+      servoCount = nextCount;
+      prefs.begin("pr4fang_arm", false);
+      prefs.putInt("count", servoCount);
+      for (int i = 0; i < servoCount; i++) {
+        servoPins[i] = pinsArr[i] | 13;
+        homeAngles[i] = (i < (int)homesArr.size()) ? constrain((int)(homesArr[i] | 90), 0, 180) : 90;
+        prefs.putInt(("pin_" + String(i)).c_str(), servoPins[i]);
+        prefs.putInt(("home_" + String(i)).c_str(), homeAngles[i]);
+      }
+      prefs.end();
+      estopActive = false;
+      attachAllServos();
+      moveHome();
+      sendReply("{\\"ok\\":true,\\"cmd\\":\\"config\\",\\"count\\":" + String(servoCount) + "}", wsClientNum);
+    } else {
+      sendReply("{\\"ok\\":false,\\"error\\":\\"invalid_pins\\"}", wsClientNum);
+    }
+    return;
+  }
+
+  if (strcmp(cmd, "wifi") == 0) {
+    const char* ssid = doc["ssid"] | "";
+    const char* pass = doc["pass"] | "";
+    savedSsid = String(ssid);
+    savedPass = String(pass);
+    prefs.begin("pr4fang_arm", false);
+    prefs.putString("ssid", savedSsid);
+    prefs.putString("pass", savedPass);
+    prefs.end();
+    connectWifiAndStartWs();
+    String ip = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
+    sendReply("{\\"ok\\":true,\\"cmd\\":\\"wifi\\",\\"ip\\":\\"" + ip + "\\"}", wsClientNum);
     return;
   }
 
   if (strcmp(cmd, "move") == 0) {
     if (estopActive) {
-      for (int i = 0; i < SERVO_COUNT; i++) servos[i].attach(SERVO_PINS[i]);
+      attachAllServos();
       estopActive = false;
     }
     JsonArray arr = doc["servos"].as<JsonArray>();
     for (JsonObject item : arr) {
       int ch = item["ch"] | -1;
       int angle = constrain((int)(item["angle"] | 90), 0, 180);
-      if (ch >= 0 && ch < SERVO_COUNT) {
+      if (ch >= 0 && ch < servoCount) {
         currentAngles[ch] = angle;
         servos[ch].write(angle);
       }
     }
-    String res = "{\\"ok\\":true,\\"cmd\\":\\"move\\"}";
-    Serial.println(res);
-    if (wsClientNum >= 0) webSocket.sendTXT(wsClientNum, res);
+    sendReply("{\\"ok\\":true,\\"cmd\\":\\"move\\"}", wsClientNum);
   }
 }
 
@@ -127,30 +235,18 @@ void setup() {
   ESP32PWM::allocateTimer(2);
   ESP32PWM::allocateTimer(3);
 
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    servos[i].setPeriodHertz(50);
-    servos[i].attach(SERVO_PINS[i], 500, 2400);
-  }
+  loadConfigFromNvs();
+  attachAllServos();
   moveHome();
 
-  if (String(WIFI_SSID) != "YOUR_WIFI_SSID") {
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    unsigned long startWait = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - startWait < 8000) {
-      delay(250);
-    }
-    if (WiFi.status() == WL_CONNECTED) {
-      Serial.print("{\\"ok\\":true,\\"ip\\":\\"");
-      Serial.print(WiFi.localIP());
-      Serial.println("\\"}");
-      webSocket.begin();
-      webSocket.onEvent(onWebSocketEvent);
-    }
-  }
+  webSocket.onEvent(onWebSocketEvent);
+  connectWifiAndStartWs();
 }
 
 void loop() {
-  webSocket.loop();
+  if (wsStarted) {
+    webSocket.loop();
+  }
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\\n') {
