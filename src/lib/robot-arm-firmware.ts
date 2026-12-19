@@ -26,6 +26,10 @@ export function generateEsp32Firmware(
  *
  * การต่อสาย Servo Channels เริ่มต้น:
 ${commentsList}
+ * การต่อสาย PIR Motion Sensor เริ่มต้น:
+ *   OUT -> GPIO 34 (input-only, เปลี่ยนขาผ่านคำสั่ง {"cmd":"pir_config","pin":34,"enabled":true} ได้)
+ *   VCC -> 3.3V / 5V (ตามรุ่นโมดูล เช่น HC-SR501)
+ *   GND -> GND
  */
 
 #include <WiFi.h>
@@ -42,6 +46,9 @@ const int MAX_SERVOS = 12;
 const int DEFAULT_SERVO_COUNT = ${servoCount};
 const int DEFAULT_PINS[DEFAULT_SERVO_COUNT] = { ${pinsList} };
 const int DEFAULT_HOMES[DEFAULT_SERVO_COUNT] = { ${homesList} };
+const int DEFAULT_PIR_PIN = 34;
+const unsigned long PIR_DEBOUNCE_MS = 200;
+const unsigned long PIR_COOLDOWN_MS = 3000;
 
 Preferences prefs;
 int servoCount = DEFAULT_SERVO_COUNT;
@@ -51,6 +58,12 @@ int currentAngles[MAX_SERVOS];
 Servo servos[MAX_SERVOS];
 bool estopActive = false;
 bool wsStarted = false;
+
+int pirPin = DEFAULT_PIR_PIN;
+bool pirEnabled = true;
+bool lastPirState = false;
+unsigned long lastPirChangeMs = 0;
+unsigned long lastPirTriggerMs = 0;
 
 String savedSsid = "";
 String savedPass = "";
@@ -98,7 +111,45 @@ void loadConfigFromNvs() {
   }
   savedSsid = prefs.getString("ssid", DEFAULT_WIFI_SSID);
   savedPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
+  pirPin = prefs.getInt("pir_pin", DEFAULT_PIR_PIN);
+  pirEnabled = prefs.getBool("pir_on", true);
   prefs.end();
+}
+
+void setupPirSensor() {
+  if (pirEnabled && pirPin >= 0) {
+    pinMode(pirPin, INPUT);
+    lastPirState = (digitalRead(pirPin) == HIGH);
+  }
+}
+
+void broadcastEvent(const String& evt) {
+  Serial.println(evt);
+  if (wsStarted) {
+    webSocket.broadcastTXT(evt);
+  }
+}
+
+void pollPirSensor() {
+  if (!pirEnabled || pirPin < 0) return;
+  bool motion = (digitalRead(pirPin) == HIGH);
+  unsigned long now = millis();
+  if (motion != lastPirState && (now - lastPirChangeMs) >= PIR_DEBOUNCE_MS) {
+    lastPirChangeMs = now;
+    lastPirState = motion;
+    if (motion) {
+      if ((now - lastPirTriggerMs) >= PIR_COOLDOWN_MS || lastPirTriggerMs == 0) {
+        lastPirTriggerMs = now;
+        String evt = "{\\"event\\":\\"pir\\",\\"motion\\":true,\\"pin\\":" + String(pirPin) +
+                     ",\\"ts\\":" + String(now) + "}";
+        broadcastEvent(evt);
+      }
+    } else {
+      String evt = "{\\"event\\":\\"pir\\",\\"motion\\":false,\\"pin\\":" + String(pirPin) +
+                   ",\\"ts\\":" + String(now) + "}";
+      broadcastEvent(evt);
+    }
+  }
 }
 
 void connectWifiAndStartWs() {
@@ -146,8 +197,40 @@ void handleJsonCommand(const String& jsonStr, int wsClientNum = -1) {
 
   if (strcmp(cmd, "ping") == 0) {
     String ip = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
+    bool pirMotion = (pirEnabled && pirPin >= 0) ? (digitalRead(pirPin) == HIGH) : false;
     String res = "{\\"ok\\":true,\\"cmd\\":\\"pong\\",\\"estop\\":" + String(estopActive ? "true" : "false") +
-                 ",\\"servos\\":" + String(servoCount) + ",\\"ip\\":\\"" + ip + "\\"}";
+                 ",\\"servos\\":" + String(servoCount) +
+                 ",\\"pir\\":" + String(pirMotion ? "true" : "false") +
+                 ",\\"pirPin\\":" + String(pirPin) +
+                 ",\\"pirEnabled\\":" + String(pirEnabled ? "true" : "false") +
+                 ",\\"ip\\":\\"" + ip + "\\"}";
+    sendReply(res, wsClientNum);
+    return;
+  }
+
+  if (strcmp(cmd, "pir") == 0) {
+    bool pirMotion = (pirEnabled && pirPin >= 0) ? (digitalRead(pirPin) == HIGH) : false;
+    String res = "{\\"ok\\":true,\\"cmd\\":\\"pir\\",\\"motion\\":" + String(pirMotion ? "true" : "false") +
+                 ",\\"pin\\":" + String(pirPin) +
+                 ",\\"enabled\\":" + String(pirEnabled ? "true" : "false") + "}";
+    sendReply(res, wsClientNum);
+    return;
+  }
+
+  if (strcmp(cmd, "pir_config") == 0) {
+    if (doc.containsKey("pin")) {
+      pirPin = doc["pin"] | DEFAULT_PIR_PIN;
+    }
+    if (doc.containsKey("enabled")) {
+      pirEnabled = doc["enabled"] | true;
+    }
+    prefs.begin("pr4fang_arm", false);
+    prefs.putInt("pir_pin", pirPin);
+    prefs.putBool("pir_on", pirEnabled);
+    prefs.end();
+    setupPirSensor();
+    String res = "{\\"ok\\":true,\\"cmd\\":\\"pir_config\\",\\"pin\\":" + String(pirPin) +
+                 ",\\"enabled\\":" + String(pirEnabled ? "true" : "false") + "}";
     sendReply(res, wsClientNum);
     return;
   }
@@ -236,6 +319,7 @@ void setup() {
   ESP32PWM::allocateTimer(3);
 
   loadConfigFromNvs();
+  setupPirSensor();
   attachAllServos();
   moveHome();
 
@@ -247,6 +331,7 @@ void loop() {
   if (wsStarted) {
     webSocket.loop();
   }
+  pollPirSensor();
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\\n') {
