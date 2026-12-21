@@ -54,9 +54,11 @@ export interface RobotArmHardwareConfig {
 }
 
 export interface ArmSyncBroadcastMessage {
-  type: 'robot_state_change' | 'trigger_gesture' | 'estop' | 'ping';
+  type: 'robot_state_change' | 'trigger_gesture' | 'estop' | 'ping' | 'pir_motion';
   state?: RobotSyncStateKey;
   gestureId?: string;
+  pirMotion?: boolean;
+  pirPin?: number;
   source?: string;
   timestamp: number;
 }

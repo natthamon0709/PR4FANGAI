@@ -72,6 +72,7 @@ export default function RobotReceptionPage() {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [robotStatus, setRobotStatus] = useState<'idle' | 'listening' | 'thinking' | 'speaking'>('idle');
   const [autoSpeak, setAutoSpeak] = useState(true);
+  const [pirAutoGreet, setPirAutoGreet] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activeSources, setActiveSources] = useState<RAGPlaygroundResult['sources']>([]);
   const [showArchDiagram, setShowArchDiagram] = useState(false);
@@ -97,6 +98,8 @@ export default function RobotReceptionPage() {
   const welcomeAudioUrlRef = useRef<string | null>(null);
   const pendingAudioUrlRef = useRef<string | null>(null);
   const cancelRecordingRef = useRef<boolean>(false);
+  const lastPirGreetAtRef = useRef<number>(0);
+  const shortGreetAudioCacheRef = useRef<Partial<Record<'female' | 'male', string>>>({});
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -327,6 +330,48 @@ export default function RobotReceptionPage() {
     });
   }, [isSameOriginUrl, stopPlaybackAnalysis]);
 
+  // ดึงและเล่นเสียงทักทายสั้นๆ จาก PIR Motion Sensor (แคชตามเพศเสียงไว้เพื่อเล่นทันที)
+  const playShortGreeting = useCallback(async (gender: 'female' | 'male') => {
+    try {
+      const cachedUrl = shortGreetAudioCacheRef.current[gender];
+      if (cachedUrl) {
+        const played = await playAudioReply(cachedUrl);
+        if (played) return;
+      }
+      const res = await fetch(`/api/robot/welcome-audio?gender=${gender}&mode=short`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.audioUrl) {
+          shortGreetAudioCacheRef.current[gender] = data.audioUrl;
+          const played = await playAudioReply(data.audioUrl);
+          if (played) return;
+        }
+      }
+    } catch {
+      // fallback to browser speechSynthesis below
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const utter = new SpeechSynthesisUtterance(gender === 'female' ? 'สวัสดีค่ะ' : 'สวัสดีครับ');
+      utter.lang = 'th-TH';
+      utter.pitch = gender === 'male' ? 0.85 : 1.05;
+      window.speechSynthesis.speak(utter);
+    }
+  }, [playAudioReply]);
+
+  // โหลดค่าเปิด/ปิด PIR Auto-Greet จาก localStorage
+  useEffect(() => {
+    const saved = localStorage.getItem('pr4fang_pir_auto_greet');
+    if (saved === 'false') setPirAutoGreet(false);
+  }, []);
+
+  const handleTogglePirAutoGreet = () => {
+    setPirAutoGreet((prev) => {
+      const next = !prev;
+      localStorage.setItem('pr4fang_pir_auto_greet', String(next));
+      return next;
+    });
+  };
+
   // ดึงและเล่นเสียงต้อนรับอัตโนมัติ (พร้อม fallback แตะหน้าจอเมื่อติด autoplay)
   const playWelcomeAudio = useCallback(async (gender: 'female' | 'male') => {
     try {
@@ -484,6 +529,24 @@ export default function RobotReceptionPage() {
       // Ignore hardware sync errors so Kiosk UI/TTS never blocks
     }
   }, []);
+
+  // รับ Event PIR จากหน้า /robot-hardware ผ่าน BroadcastChannel
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('pr4fang_robot_arm_sync');
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || msg.type !== 'pir_motion' || !msg.pirMotion) return;
+      if (!pirAutoGreet) return;
+      if (loading || isRecording || robotStatus === 'speaking' || robotStatus === 'thinking') return;
+      const now = Date.now();
+      if (now - lastPirGreetAtRef.current < 15000) return;
+      lastPirGreetAtRef.current = now;
+      dispatchArmSyncState('greeting');
+      playShortGreeting(botGender);
+    };
+    return () => channel.close();
+  }, [pirAutoGreet, loading, isRecording, robotStatus, botGender, dispatchArmSyncState, playShortGreeting]);
 
   useEffect(() => {
     let active = true;
@@ -1216,6 +1279,23 @@ export default function RobotReceptionPage() {
                 <span className="hidden md:inline">ชาย (ครับ)</span>
               </button>
             </div>
+
+            {/* PIR Auto-Greet Toggle Button */}
+            <button
+              type="button"
+              onClick={handleTogglePirAutoGreet}
+              className={`p-2 sm:px-3 sm:py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs ${
+                pirAutoGreet
+                  ? 'bg-[#edf7f0] border-[#d6ebd9] text-[#247452]'
+                  : 'bg-white border-[#e6ebe7] text-[#58655e] hover:bg-gray-50'
+              }`}
+              title={pirAutoGreet ? 'ปิดการทักทายอัตโนมัติเมื่อ PIR ตรวจจับการเคลื่อนไหว' : 'เปิดการทักทายอัตโนมัติเมื่อ PIR ตรวจจับการเคลื่อนไหว'}
+            >
+              <span>{pirAutoGreet ? '👋' : '🚫'}</span>
+              <span className="hidden md:inline">
+                {pirAutoGreet ? 'ทักทายอัตโนมัติ' : 'ปิดทักทาย'}
+              </span>
+            </button>
 
             {/* Bluetooth Config Button */}
             <button

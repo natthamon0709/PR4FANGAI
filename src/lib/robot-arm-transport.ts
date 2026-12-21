@@ -94,13 +94,33 @@ export class RobotArmTransportClient {
 
   private onLog?: (entry: ArmLogEntry) => void;
   private onStatusChange?: (connected: boolean, label: string) => void;
+  private onPirEvent?: (evt: { motion: boolean; pin?: number; ts?: number }) => void;
 
   constructor(callbacks?: {
     onLog?: (entry: ArmLogEntry) => void;
     onStatusChange?: (connected: boolean, label: string) => void;
+    onPirEvent?: (evt: { motion: boolean; pin?: number; ts?: number }) => void;
   }) {
     this.onLog = callbacks?.onLog;
     this.onStatusChange = callbacks?.onStatusChange;
+    this.onPirEvent = callbacks?.onPirEvent;
+  }
+
+  private handleIncomingLine(raw: string) {
+    this.emitLog('RX', raw);
+    if (!raw.startsWith('{')) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.event === 'pir' && typeof parsed.motion === 'boolean') {
+        this.onPirEvent?.({
+          motion: parsed.motion,
+          pin: typeof parsed.pin === 'number' ? parsed.pin : undefined,
+          ts: typeof parsed.ts === 'number' ? parsed.ts : undefined,
+        });
+      }
+    } catch {
+      // Ignore non-JSON or partial lines
+    }
   }
 
   private emitLog(direction: ArmLogEntry['direction'], message: string) {
@@ -191,7 +211,7 @@ export class RobotArmTransportClient {
             resolve({ ok: true, label: `WebSocket (${wsUrl})` });
           };
           ws.onmessage = (evt) => {
-            this.emitLog('RX', String(evt.data));
+            this.handleIncomingLine(String(evt.data));
           };
           ws.onerror = () => {
             clearTimeout(timeout);
@@ -282,7 +302,7 @@ export class RobotArmTransportClient {
           buffer = lines.pop() || '';
           for (const line of lines) {
             const trimmed = line.trim();
-            if (trimmed) this.emitLog('RX', trimmed);
+            if (trimmed) this.handleIncomingLine(trimmed);
           }
         }
       }

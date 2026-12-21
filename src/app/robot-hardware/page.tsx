@@ -26,6 +26,7 @@ import {
   RobotArmTransportClient,
   isProtocolSupportedInBrowser,
   playGestureSequence,
+  publishRobotArmEvent,
 } from '@/lib/robot-arm-transport';
 import {
   Cpu,
@@ -161,6 +162,15 @@ export default function RobotHardwarePage() {
       onStatusChange: (isConn, label) => {
         setConnected(isConn);
         setDeviceLabel(label);
+      },
+      onPirEvent: (evt) => {
+        publishRobotArmEvent({
+          type: 'pir_motion',
+          pirMotion: evt.motion,
+          pirPin: evt.pin,
+          source: 'robot-hardware',
+          timestamp: Date.now(),
+        });
       },
     });
     transportRef.current = client;
