@@ -33,6 +33,7 @@ import { RAGPlaygroundResult } from '@/types/ai';
 import BluetoothConfigModal from '@/components/robot/BluetoothConfigModal';
 import RobotFaceView from '@/components/robot/RobotFaceView';
 import {
+  PIR_SHORT_GREETINGS,
   RobotArmHardwareConfig,
   RobotSyncStateKey,
 } from '@/types/robot-hardware';
@@ -99,7 +100,8 @@ export default function RobotReceptionPage() {
   const pendingAudioUrlRef = useRef<string | null>(null);
   const cancelRecordingRef = useRef<boolean>(false);
   const lastPirGreetAtRef = useRef<number>(0);
-  const shortGreetAudioCacheRef = useRef<Partial<Record<'female' | 'male', string>>>({});
+  const pirGreetVariantRef = useRef<number>(0);
+  const shortGreetAudioCacheRef = useRef<Record<string, string>>({});
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -330,19 +332,24 @@ export default function RobotReceptionPage() {
     });
   }, [isSameOriginUrl, stopPlaybackAnalysis]);
 
-  // ดึงและเล่นเสียงทักทายสั้นๆ จาก PIR Motion Sensor (แคชตามเพศเสียงไว้เพื่อเล่นทันที)
+  // ดึงและเล่นเสียงทักทายจาก PIR Motion Sensor (สลับหมุนเวียน 3 ข้อความ + แคชตามเพศและลำดับไว้เพื่อเล่นทันที)
   const playShortGreeting = useCallback(async (gender: 'female' | 'male') => {
+    const greetings = PIR_SHORT_GREETINGS[gender];
+    const variant = pirGreetVariantRef.current % greetings.length;
+    pirGreetVariantRef.current = (variant + 1) % greetings.length;
+    const cacheKey = `${gender}:${variant}`;
+
     try {
-      const cachedUrl = shortGreetAudioCacheRef.current[gender];
+      const cachedUrl = shortGreetAudioCacheRef.current[cacheKey];
       if (cachedUrl) {
         const played = await playAudioReply(cachedUrl);
         if (played) return;
       }
-      const res = await fetch(`/api/robot/welcome-audio?gender=${gender}&mode=short`);
+      const res = await fetch(`/api/robot/welcome-audio?gender=${gender}&mode=short&variant=${variant}`);
       if (res.ok) {
         const data = await res.json();
         if (data.audioUrl) {
-          shortGreetAudioCacheRef.current[gender] = data.audioUrl;
+          shortGreetAudioCacheRef.current[cacheKey] = data.audioUrl;
           const played = await playAudioReply(data.audioUrl);
           if (played) return;
         }
@@ -351,7 +358,7 @@ export default function RobotReceptionPage() {
       // fallback to browser speechSynthesis below
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const utter = new SpeechSynthesisUtterance(gender === 'female' ? 'สวัสดีค่ะ' : 'สวัสดีครับ');
+      const utter = new SpeechSynthesisUtterance(greetings[variant]);
       utter.lang = 'th-TH';
       utter.pitch = gender === 'male' ? 0.85 : 1.05;
       window.speechSynthesis.speak(utter);
@@ -550,7 +557,7 @@ export default function RobotReceptionPage() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/robot/hardware')
+    fetch('/api/robot/hardware', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data?.config) return;

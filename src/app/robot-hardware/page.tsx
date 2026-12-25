@@ -56,6 +56,37 @@ import {
 import Link from 'next/link';
 
 type ActiveTab = 'control' | 'sync' | 'calibration' | 'studio';
+type SaveStatus = 'saved' | 'unsaved' | 'saving' | 'error';
+
+const HARDWARE_CONFIG_BACKUP_KEY = 'pr4fang_robot_arm_config_backup';
+
+function serializeConfigForDiff(cfg: RobotArmHardwareConfig): string {
+  const { updatedAt: _ignored, ...rest } = cfg;
+  return JSON.stringify(rest);
+}
+
+function isConfigValidForAutoSave(cfg: RobotArmHardwareConfig): boolean {
+  if (!Array.isArray(cfg.channels) || cfg.channels.length === 0) return false;
+  return cfg.channels.every((ch) => {
+    const min = Number(ch.minAngle);
+    const max = Number(ch.maxAngle);
+    const home = Number(ch.homeAngle);
+    const pin = Number(ch.pin);
+    return (
+      Number.isFinite(min) &&
+      Number.isFinite(max) &&
+      Number.isFinite(home) &&
+      Number.isFinite(pin) &&
+      min >= 0 &&
+      max <= 180 &&
+      min < max &&
+      home >= min &&
+      home <= max &&
+      pin >= 0 &&
+      pin <= 48
+    );
+  });
+}
 
 const PROTOCOL_OPTIONS: {
   id: ArmTransportProtocol;
@@ -113,6 +144,7 @@ export default function RobotHardwarePage() {
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [alert, setAlert] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [config, setConfig] = useState<RobotArmHardwareConfig>(DEFAULT_ROBOT_ARM_CONFIG);
@@ -146,6 +178,9 @@ export default function RobotHardwarePage() {
   const gestureAbortRef = useRef<boolean>(false);
   const moveThrottleRef = useRef<number>(0);
   const configRef = useRef<RobotArmHardwareConfig>(config);
+  const hasLoadedConfigRef = useRef<boolean>(false);
+  const lastSavedSnapshotRef = useRef<string>(serializeConfigForDiff(DEFAULT_ROBOT_ARM_CONFIG));
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     configRef.current = config;
@@ -197,14 +232,34 @@ export default function RobotHardwarePage() {
         }
         setCurrentUser(authData.user);
 
-        const hwRes = await fetch('/api/robot/hardware');
+        const hwRes = await fetch('/api/robot/hardware', { cache: 'no-store' });
         if (hwRes.ok) {
           const hwData = await hwRes.json();
-          if (hwData.config) {
-            setConfig(hwData.config);
-            setAngles(getHomeAnglesMap(hwData.config.channels));
+          let loadedConfig: RobotArmHardwareConfig | null = hwData.config || null;
+
+          // หากฐานข้อมูลยังไม่เคยมีการบันทึก (source === 'default') ให้ลองกู้คืนจาก localStorage backup
+          if (hwData.source === 'default') {
+            try {
+              const rawBackup = localStorage.getItem(HARDWARE_CONFIG_BACKUP_KEY);
+              if (rawBackup) {
+                const parsedBackup = JSON.parse(rawBackup);
+                if (parsedBackup && Array.isArray(parsedBackup.channels) && parsedBackup.channels.length > 0) {
+                  loadedConfig = { ...DEFAULT_ROBOT_ARM_CONFIG, ...parsedBackup };
+                }
+              }
+            } catch {
+              // Ignore corrupt localStorage backup
+            }
+          }
+
+          if (loadedConfig) {
+            lastSavedSnapshotRef.current = serializeConfigForDiff(loadedConfig);
+            setConfig(loadedConfig);
+            setAngles(getHomeAnglesMap(loadedConfig.channels));
+            setSaveStatus('saved');
           }
         }
+        hasLoadedConfigRef.current = true;
       } catch {
         router.push('/login');
       } finally {
@@ -379,28 +434,89 @@ export default function RobotHardwarePage() {
     }
   };
 
-  const handleSaveConfig = async () => {
+  const persistConfig = useCallback(async (targetConfig: RobotArmHardwareConfig, silent: boolean) => {
     setSaving(true);
-    setAlert(null);
+    setSaveStatus('saving');
+    if (!silent) setAlert(null);
     try {
       const res = await fetch('/api/robot/hardware', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config }),
+        cache: 'no-store',
+        body: JSON.stringify({ config: targetConfig }),
       });
       const data = await res.json();
       if (res.ok && data.config) {
-        setConfig(data.config);
-        setAlert({ type: 'success', text: 'บันทึกการตั้งค่าแขนหุ่นยนต์และ Sync Mapping ลงฐานข้อมูลเรียบร้อยแล้ว' });
+        const savedSnapshot = serializeConfigForDiff(data.config);
+        lastSavedSnapshotRef.current = savedSnapshot;
+        try {
+          localStorage.setItem(HARDWARE_CONFIG_BACKUP_KEY, JSON.stringify(data.config));
+        } catch {}
+        if (!silent) {
+          setConfig(data.config);
+          setAlert({ type: 'success', text: 'บันทึกการตั้งค่าแขนหุ่นยนต์และ Sync Mapping ลงฐานข้อมูลเรียบร้อยแล้ว' });
+        }
+        setSaveStatus('saved');
       } else {
-        setAlert({ type: 'error', text: data.error || 'บันทึกไม่สำเร็จ' });
+        setSaveStatus('error');
+        setAlert({ type: 'error', text: data.error || 'บันทึกการตั้งค่าไม่สำเร็จ' });
       }
     } catch (err: any) {
+      setSaveStatus('error');
       setAlert({ type: 'error', text: err?.message || 'เกิดข้อผิดพลาดในการบันทึก' });
     } finally {
       setSaving(false);
     }
+  }, []);
+
+  const handleSaveConfig = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    await persistConfig(config, false);
   };
+
+  // Auto-save แบบ debounce เมื่อมีการแก้ค่า Servo / Calibration / Sync Mapping
+  useEffect(() => {
+    if (!hasLoadedConfigRef.current) return;
+    const currentSnapshot = serializeConfigForDiff(config);
+    if (currentSnapshot === lastSavedSnapshotRef.current) {
+      return;
+    }
+
+    setSaveStatus('unsaved');
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+
+    if (!isConfigValidForAutoSave(config)) {
+      return;
+    }
+
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      persistConfig(configRef.current, true);
+    }, 700);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [config, persistConfig]);
+
+  // เตือนผู้ใช้หากพยายามปิดหรือรีเฟรชหน้าขณะที่กำลังบันทึกหรือยังมีค่าที่ไม่สมบูรณ์
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (saveStatus === 'unsaved' || saveStatus === 'saving') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [saveStatus]);
 
   // Channel calibration helpers
   const handleAddChannel = () => {
@@ -1101,10 +1217,47 @@ export default function RobotHardwarePage() {
                   กำหนดหมายเลข Channel, GPIO Pin, ขอบเขตมุมปลอดภัย (Min/Max) และทิศทางการหมุน
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 ${
+                    saveStatus === 'saved'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : saveStatus === 'saving'
+                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                        : saveStatus === 'error'
+                          ? 'bg-red-50 text-red-700 border border-red-200'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {saveStatus === 'saved'
+                      ? 'บันทึกอัตโนมัติแล้ว'
+                      : saveStatus === 'saving'
+                        ? 'กำลังบันทึก...'
+                        : saveStatus === 'error'
+                          ? 'บันทึกไม่สำเร็จ'
+                          : 'รอการบันทึก...'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSaveConfig}
+                  disabled={saving}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saving ? 'กำลังบันทึก...' : 'บันทึกค่า Servo'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
+                    if (
+                      typeof window !== 'undefined' &&
+                      !window.confirm('ต้องการรีเซ็ตการตั้งค่าแกน Servo ทั้งหมดกลับเป็นค่าเริ่มต้น 6 แกนใช่หรือไม่?')
+                    ) {
+                      return;
+                    }
                     setConfig((prev) => ({ ...prev, channels: DEFAULT_SERVO_CHANNELS }));
                     setAngles(getHomeAnglesMap(DEFAULT_SERVO_CHANNELS));
                   }}

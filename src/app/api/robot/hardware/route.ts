@@ -40,23 +40,8 @@ function mergeWithDefaults(raw: any): RobotArmHardwareConfig {
 async function loadHardwareConfig(): Promise<{
   config: RobotArmHardwareConfig;
   updatedAt: string | null;
+  source: 'supabase' | 'sqlite' | 'default';
 }> {
-  const db = getDb();
-  try {
-    const row = db
-      .prepare('SELECT value, updated_at FROM system_settings WHERE key = ?')
-      .get(SETTINGS_KEY) as { value: string; updated_at: string } | undefined;
-
-    if (row?.value) {
-      return {
-        config: mergeWithDefaults(JSON.parse(row.value)),
-        updatedAt: row.updated_at || null,
-      };
-    }
-  } catch (err) {
-    console.warn('Failed to read robot hardware config from SQLite:', err);
-  }
-
   if (isSupabaseConfigured()) {
     try {
       const { data, error } = await supabaseAdmin
@@ -70,16 +55,38 @@ async function loadHardwareConfig(): Promise<{
         return {
           config: mergeWithDefaults(parsed),
           updatedAt: data.updated_at || null,
+          source: 'supabase',
         };
+      }
+      if (error) {
+        console.warn('Failed to read robot hardware config from Supabase:', error.message);
       }
     } catch (sbErr) {
       console.warn('Failed to read robot hardware config from Supabase:', sbErr);
     }
   }
 
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT value, updated_at FROM system_settings WHERE key = ?')
+      .get(SETTINGS_KEY) as { value: string; updated_at: string } | undefined;
+
+    if (row?.value) {
+      return {
+        config: mergeWithDefaults(JSON.parse(row.value)),
+        updatedAt: row.updated_at || null,
+        source: 'sqlite',
+      };
+    }
+  } catch (err) {
+    console.warn('Failed to read robot hardware config from SQLite:', err);
+  }
+
   return {
     config: DEFAULT_ROBOT_ARM_CONFIG,
     updatedAt: null,
+    source: 'default',
   };
 }
 
@@ -156,8 +163,15 @@ function validateConfig(input: any): { valid: boolean; error?: string; config?: 
 
 export async function GET() {
   try {
-    const { config, updatedAt } = await loadHardwareConfig();
-    return NextResponse.json({ config, updatedAt });
+    const { config, updatedAt, source } = await loadHardwareConfig();
+    return NextResponse.json(
+      { config, updatedAt, source },
+      {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      }
+    );
   } catch (error: any) {
     return NextResponse.json(
       { error: error?.message || 'ไม่สามารถโหลดการตั้งค่าแขนหุ่นยนต์ได้' },
@@ -187,19 +201,34 @@ export async function PUT(req: NextRequest) {
 
     const configToSave = validation.config;
     const serialized = JSON.stringify(configToSave);
+    const isServerless = Boolean(
+      process.env.VERCEL ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.LAMBDA_TASK_ROOT
+    );
 
-    const db = getDb();
-    db.prepare(`
-      INSERT INTO system_settings (key, value, updated_at)
-      VALUES (?, ?, datetime('now', 'localtime'))
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value,
-        updated_at = datetime('now', 'localtime')
-    `).run(SETTINGS_KEY, serialized);
+    let sqliteSaved = false;
+    try {
+      const db = getDb();
+      db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at)
+        VALUES (?, ?, datetime('now', 'localtime'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = datetime('now', 'localtime')
+      `).run(SETTINGS_KEY, serialized);
+      sqliteSaved = true;
+    } catch (sqliteErr) {
+      console.warn('Failed to write robot hardware config to SQLite:', sqliteErr);
+      if (!isSupabaseConfigured()) {
+        throw sqliteErr;
+      }
+    }
 
+    let supabaseSaved = false;
     if (isSupabaseConfigured()) {
       try {
-        await supabaseAdmin.from('system_settings').upsert(
+        const { error: sbError } = await supabaseAdmin.from('system_settings').upsert(
           {
             key: SETTINGS_KEY,
             value: serialized,
@@ -207,8 +236,25 @@ export async function PUT(req: NextRequest) {
           },
           { onConflict: 'key' }
         );
-      } catch (sbErr) {
-        console.warn('Best-effort Supabase mirror for robot hardware config skipped:', sbErr);
+        if (sbError) {
+          console.error('Supabase upsert failed for robot hardware config:', sbError.message);
+          if (isServerless || !sqliteSaved) {
+            return NextResponse.json(
+              { error: `ไม่สามารถบันทึกการตั้งค่าลงฐานข้อมูลคลาวด์ได้: ${sbError.message}` },
+              { status: 500 }
+            );
+          }
+        } else {
+          supabaseSaved = true;
+        }
+      } catch (sbErr: any) {
+        console.error('Supabase upsert exception for robot hardware config:', sbErr);
+        if (isServerless || !sqliteSaved) {
+          return NextResponse.json(
+            { error: `ไม่สามารถบันทึกการตั้งค่าลงฐานข้อมูลคลาวด์ได้: ${sbErr?.message || 'Unknown error'}` },
+            { status: 500 }
+          );
+        }
       }
     }
 
@@ -225,10 +271,18 @@ export async function PUT(req: NextRequest) {
       }
     );
 
-    return NextResponse.json({
-      success: true,
-      config: configToSave,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        config: configToSave,
+        storage: supabaseSaved ? (sqliteSaved ? 'supabase+sqlite' : 'supabase') : 'sqlite',
+      },
+      {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      }
+    );
   } catch (error: any) {
     return NextResponse.json(
       { error: error?.message || 'ไม่สามารถบันทึกการตั้งค่าแขนหุ่นยนต์ได้' },
